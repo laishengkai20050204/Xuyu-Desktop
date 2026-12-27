@@ -1,0 +1,956 @@
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from '@tauri-apps/plugin-notification';
+import { create } from 'zustand';
+import { clearFileCache } from '../api/fileCache';
+import { isTauriRuntime } from '../api/transport';
+import { xuyuAPI } from '../api/xuyu';
+import type {
+  AccountArtifact,
+  ArtifactCard,
+  ChatMessage,
+  Conversation,
+  FileAttachment,
+  JSONValue,
+  PendingUpload,
+  PreviewTarget,
+  ProjectSummary,
+  RightPanelTab,
+  WorkspaceFileItem,
+} from '../types/xuyu';
+import { useSettingsStore } from './useSettingsStore';
+
+interface ActivePoll {
+  timer: number;
+  etag: string | null;
+  convId: string;
+  asstMsgId: string;
+  cancelled: boolean;
+}
+
+const activePolls = new Map<string, ActivePoll>();
+
+async function maybeNotifyFinished(title: string, body: string): Promise<void> {
+  if (typeof document === 'undefined' || !document.hidden) return;
+  try {
+    if (isTauriRuntime()) {
+      let granted = await isPermissionGranted();
+      if (!granted) {
+        granted = (await requestPermission()) === 'granted';
+      }
+      if (granted) {
+        sendNotification({ title, body: body.slice(0, 120) });
+      }
+    } else if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification(title, { body: body.slice(0, 120) });
+    }
+  } catch {
+    // ignore notification errors
+  }
+}
+
+function makeUUID(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function mergeArtifactList(existing: FileAttachment[], incoming: FileAttachment[]): FileAttachment[] {
+  if (!incoming.length) return existing;
+  const map = new Map<string, FileAttachment>();
+  for (const a of existing) map.set(a.id, a);
+  for (const a of incoming) map.set(a.id, a);
+  return Array.from(map.values());
+}
+
+function mergeCardList(existing: ArtifactCard[], incoming: ArtifactCard[]): ArtifactCard[] {
+  if (!incoming.length) return existing;
+  const map = new Map<string, ArtifactCard>();
+  for (const c of existing) map.set(c.id, c);
+  for (const c of incoming) map.set(c.id, c);
+  return Array.from(map.values());
+}
+
+interface ChatState {
+  conversations: Conversation[];
+  activeConvId: string | null;
+  messagesByConv: Record<string, ChatMessage[]>;
+  loadingList: boolean;
+  loadingConvId: string | null;
+  selectedProjectId: string | null;
+  projects: ProjectSummary[];
+  accountArtifacts: AccountArtifact[];
+  workspaceFilesByConv: Record<string, WorkspaceFileItem[]>;
+  loadingWorkspace: boolean;
+  pendingUploads: PendingUpload[];
+
+  // Draft quote from SideChat
+  draftQuote: string;
+  setDraftQuote: (q: string) => void;
+
+  // UI panels
+  sidebarOpen: boolean;
+  rightPanelOpen: boolean;
+  rightPanelTab: RightPanelTab;
+  previewTarget: PreviewTarget | null;
+  commandPaletteOpen: boolean;
+  settingsOpen: boolean;
+  settingsTab: 'account' | 'appearance' | 'artifacts';
+  errorBanner: string | null;
+
+  // SideChat (ephemeral conversation per parent)
+  sideConvIdByParent: Record<string, string>;
+  sideMessagesByParent: Record<string, ChatMessage[]>;
+
+  // Actions
+  setSidebarOpen: (open: boolean) => void;
+  setRightPanelOpen: (open: boolean) => void;
+  setRightPanelTab: (tab: RightPanelTab) => void;
+  openPreview: (target: PreviewTarget) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  openSettings: (tab?: 'account' | 'appearance' | 'artifacts') => void;
+  closeSettings: () => void;
+  setSelectedProjectId: (id: string | null) => void;
+  clearError: () => void;
+
+  resetAll: () => void;
+  connect: () => Promise<void>;
+  refreshConversations: () => Promise<void>;
+  refreshProjects: () => Promise<void>;
+  refreshAccountArtifacts: () => Promise<void>;
+  refreshWorkspaceFiles: (convId: string) => Promise<void>;
+  selectConversation: (convId: string) => Promise<void>;
+  startNewConversation: (projectId?: string | null) => void;
+
+  addPendingFiles: (files: File[]) => Promise<void>;
+  removePendingUpload: (id: string) => void;
+  clearPendingUploads: () => void;
+
+  sendMessage: (text: string) => Promise<boolean>;
+  sendSideMessage: (text: string) => Promise<boolean>;
+  clearSideChat: () => void;
+  editAndResend: (msgId: string, text: string) => Promise<boolean>;
+  stopActiveRun: (runId: string) => Promise<void>;
+  recallRun: (runId: string) => Promise<string | null>;
+  sendNowRun: (runId: string) => Promise<void>;
+
+  renameConversation: (convId: string, title: string) => Promise<void>;
+  togglePinConversation: (convId: string) => Promise<void>;
+  deleteConversation: (convId: string) => Promise<void>;
+
+  syncArtifactState: (artifactId: string, state: Record<string, JSONValue>) => void;
+  submitArtifact: (artifactId: string, state: Record<string, JSONValue>, summary?: string | null) => Promise<void>;
+  togglePinArtifact: (artifactId: string, pinned: boolean, meta?: { title?: string; description?: string }) => Promise<boolean>;
+  deleteAccountArtifact: (artifactId: string) => Promise<void>;
+
+  stopAllPolls: () => void;
+}
+
+const syncTimers = new Map<string, number>();
+
+export const useChatStore = create<ChatState>((set, get) => {
+  const startPollingRun = (runId: string, convId: string, asstMsgId: string, isSide = false) => {
+    if (!runId || activePolls.has(runId)) return;
+
+    const entry: ActivePoll = { timer: 0, etag: null, convId, asstMsgId, cancelled: false };
+    activePolls.set(runId, entry);
+
+    const scheduleNext = (delayMs: number) => {
+      if (entry.cancelled) return;
+      entry.timer = window.setTimeout(tick, delayMs);
+    };
+
+    const tick = async () => {
+      if (entry.cancelled) return;
+      const ctx = useSettingsStore.getState().getAPICtx();
+      if (!ctx.token) {
+        entry.cancelled = true;
+        activePolls.delete(runId);
+        return;
+      }
+
+      try {
+        const res = await xuyuAPI.pollRun(ctx, runId, entry.etag);
+        if (entry.cancelled) return;
+        if (res.etag) entry.etag = res.etag;
+
+        if (!res.notModified) {
+          if (res.status === 'running' || res.status === 'queued') {
+            const patchMsg = (list: ChatMessage[]): ChatMessage[] =>
+              list.map((m) =>
+                m.id === asstMsgId || m.run_id === runId
+                  ? {
+                      ...m,
+                      status: res.status || m.status,
+                      progress: res.progress ?? m.progress,
+                      trace: res.trace ?? m.trace,
+                      artifacts: mergeArtifactList(m.artifacts, res.artifacts || []),
+                      cards: mergeCardList(m.cards, res.cards || []),
+                    }
+                  : m,
+              );
+
+            if (isSide) {
+              set((s) => ({
+                sideMessagesByParent: {
+                  ...s.sideMessagesByParent,
+                  [convId]: patchMsg(s.sideMessagesByParent[convId] || []),
+                },
+              }));
+            } else {
+              set((s) => ({
+                messagesByConv: {
+                  ...s.messagesByConv,
+                  [convId]: patchMsg(s.messagesByConv[convId] || []),
+                },
+                conversations: s.conversations.map((c) =>
+                  c.id === convId ? { ...c, running: true } : c,
+                ),
+              }));
+            }
+          } else {
+            // Terminal status
+            entry.cancelled = true;
+            activePolls.delete(runId);
+
+            const applyFinal = (list: ChatMessage[]): ChatMessage[] => {
+              const target = res.message;
+              const idx = list.findIndex((m) => m.id === asstMsgId || m.run_id === runId);
+              if (target) {
+                if (idx >= 0) {
+                  const next = [...list];
+                  next[idx] = { ...target, clientID: list[idx].clientID || target.id };
+                  return next;
+                }
+                return [...list, target];
+              }
+              return list.map((m) =>
+                m.id === asstMsgId || m.run_id === runId
+                  ? { ...m, status: res.status || 'done', error: res.error ?? m.error }
+                  : m,
+              );
+            };
+
+            if (isSide) {
+              set((s) => ({
+                sideMessagesByParent: {
+                  ...s.sideMessagesByParent,
+                  [convId]: applyFinal(s.sideMessagesByParent[convId] || []),
+                },
+              }));
+            } else {
+              set((s) => {
+                const updatedList = applyFinal(s.messagesByConv[convId] || []);
+                const stillRunning = updatedList.some(
+                  (m) => m.status === 'running' || m.status === 'queued',
+                );
+                return {
+                  messagesByConv: {
+                    ...s.messagesByConv,
+                    [convId]: updatedList,
+                  },
+                  conversations: s.conversations.map((c) =>
+                    c.id === convId ? { ...c, running: stillRunning, updated_at: Date.now() / 1000 } : c,
+                  ),
+                };
+              });
+              // Refresh list to pick up server-generated title & preview
+              void get().refreshConversations();
+              if (get().rightPanelOpen && get().rightPanelTab === 'workspace' && get().activeConvId === convId) {
+                void get().refreshWorkspaceFiles(convId);
+              }
+              const conv = get().conversations.find((c) => c.id === convId);
+              const contentPreview =
+                res.status === 'error'
+                  ? res.error || '执行出错'
+                  : (res.message?.content || '回复已完成').replace(/\s+/g, ' ').trim();
+              void maybeNotifyFinished(`絮语 · ${conv?.title || '回复完成'}`, contentPreview);
+            }
+            return;
+          }
+        }
+        scheduleNext(700);
+      } catch {
+        scheduleNext(1500);
+      }
+    };
+
+    scheduleNext(300);
+  };
+
+  const stopPoll = (runId: string) => {
+    const p = activePolls.get(runId);
+    if (p) {
+      p.cancelled = true;
+      window.clearTimeout(p.timer);
+      activePolls.delete(runId);
+    }
+  };
+
+  return {
+    conversations: [],
+    activeConvId: null,
+    messagesByConv: {},
+    loadingList: false,
+    loadingConvId: null,
+    selectedProjectId: null,
+    projects: [],
+    accountArtifacts: [],
+    workspaceFilesByConv: {},
+    loadingWorkspace: false,
+    pendingUploads: [],
+    draftQuote: '',
+    setDraftQuote: (draftQuote) => set({ draftQuote }),
+
+    sidebarOpen: true,
+    rightPanelOpen: false,
+    rightPanelTab: 'preview',
+    previewTarget: null,
+    commandPaletteOpen: false,
+    settingsOpen: false,
+    settingsTab: 'account',
+    errorBanner: null,
+
+    sideConvIdByParent: {},
+    sideMessagesByParent: {},
+
+    setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+    setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
+    setRightPanelTab: (rightPanelTab) => set({ rightPanelTab, rightPanelOpen: true }),
+    openPreview: (previewTarget) =>
+      set({ previewTarget, rightPanelTab: 'preview', rightPanelOpen: true }),
+    setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+    openSettings: (tab = 'account') => set({ settingsOpen: true, settingsTab: tab }),
+    closeSettings: () => set({ settingsOpen: false }),
+    setSelectedProjectId: (selectedProjectId) => set({ selectedProjectId }),
+    clearError: () => set({ errorBanner: null }),
+
+    stopAllPolls: () => {
+      for (const [, p] of activePolls) {
+        p.cancelled = true;
+        window.clearTimeout(p.timer);
+      }
+      activePolls.clear();
+    },
+
+    resetAll: () => {
+      get().stopAllPolls();
+      clearFileCache();
+      for (const u of get().pendingUploads) {
+        if (u.previewUrl) URL.revokeObjectURL(u.previewUrl);
+      }
+      set({
+        conversations: [],
+        activeConvId: null,
+        messagesByConv: {},
+        loadingList: false,
+        loadingConvId: null,
+        selectedProjectId: null,
+        projects: [],
+        accountArtifacts: [],
+        workspaceFilesByConv: {},
+        pendingUploads: [],
+        draftQuote: '',
+        rightPanelOpen: false,
+        previewTarget: null,
+        sideConvIdByParent: {},
+        sideMessagesByParent: {},
+        errorBanner: null,
+      });
+    },
+
+    connect: async () => {
+      const settings = useSettingsStore.getState();
+      if (!settings.token) return;
+      await Promise.allSettled([
+        settings.refreshProfile(),
+        settings.refreshModels(),
+        get().refreshConversations(),
+        get().refreshProjects(),
+        get().refreshAccountArtifacts(),
+      ]);
+    },
+
+    refreshConversations: async () => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      if (!ctx.token) return;
+      set({ loadingList: true });
+      try {
+        const list = await xuyuAPI.listConversations(ctx);
+        set({ conversations: list, loadingList: false });
+      } catch (e) {
+        set({ loadingList: false, errorBanner: (e as Error).message });
+      }
+    },
+
+    refreshProjects: async () => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      if (!ctx.token) return;
+      try {
+        const projects = await xuyuAPI.listProjects(ctx);
+        set({ projects });
+      } catch {
+        // non-fatal
+      }
+    },
+
+    refreshAccountArtifacts: async () => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      if (!ctx.token) return;
+      try {
+        const accountArtifacts = await xuyuAPI.listAccountArtifacts(ctx);
+        set({ accountArtifacts });
+      } catch {
+        // non-fatal
+      }
+    },
+
+    refreshWorkspaceFiles: async (convId) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      if (!ctx.token || !convId) return;
+      set({ loadingWorkspace: true });
+      try {
+        const items = await xuyuAPI.listWorkspaceFiles(ctx, convId);
+        set((s) => ({
+          workspaceFilesByConv: { ...s.workspaceFilesByConv, [convId]: items },
+          loadingWorkspace: false,
+        }));
+      } catch {
+        set({ loadingWorkspace: false });
+      }
+    },
+
+    selectConversation: async (convId) => {
+      set({ activeConvId: convId, loadingConvId: convId, errorBanner: null });
+      const ctx = useSettingsStore.getState().getAPICtx();
+      try {
+        const conv = await xuyuAPI.getConversation(ctx, convId);
+        const msgs = conv.messages || [];
+        set((s) => ({
+          messagesByConv: { ...s.messagesByConv, [convId]: msgs },
+          conversations: s.conversations.some((c) => c.id === convId)
+            ? s.conversations.map((c) => (c.id === convId ? { ...c, ...conv, loaded: true } : c))
+            : [conv, ...s.conversations],
+          loadingConvId: s.loadingConvId === convId ? null : s.loadingConvId,
+        }));
+        for (const m of msgs) {
+          if ((m.status === 'running' || m.status === 'queued') && m.run_id) {
+            startPollingRun(m.run_id, convId, m.id, false);
+          }
+        }
+        if (get().rightPanelOpen && get().rightPanelTab === 'workspace') {
+          void get().refreshWorkspaceFiles(convId);
+        }
+      } catch (e) {
+        set((s) => ({
+          loadingConvId: s.loadingConvId === convId ? null : s.loadingConvId,
+          errorBanner: (e as Error).message,
+        }));
+      }
+    },
+
+    startNewConversation: (projectId) => {
+      set({
+        activeConvId: null,
+        errorBanner: null,
+        selectedProjectId: projectId !== undefined ? projectId : get().selectedProjectId,
+      });
+    },
+
+    addPendingFiles: async (files) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      const convId = get().activeConvId;
+      for (const file of files) {
+        const id = makeUUID();
+        const isImage = file.type.startsWith('image/');
+        const previewUrl = isImage ? URL.createObjectURL(file) : undefined;
+        set((s) => ({
+          pendingUploads: [
+            ...s.pendingUploads,
+            { id, filename: file.name, size: file.size, isImage, previewUrl, status: 'uploading' },
+          ],
+        }));
+        try {
+          const uploaded = await xuyuAPI.uploadFile(ctx, file, convId);
+          set((s) => ({
+            pendingUploads: s.pendingUploads.map((u) =>
+              u.id === id ? { ...u, status: 'ready', file: uploaded } : u,
+            ),
+          }));
+        } catch (e) {
+          set((s) => ({
+            pendingUploads: s.pendingUploads.map((u) =>
+              u.id === id ? { ...u, status: 'failed', error: (e as Error).message } : u,
+            ),
+          }));
+        }
+      }
+    },
+
+    removePendingUpload: (id) =>
+      set((s) => {
+        const target = s.pendingUploads.find((u) => u.id === id);
+        if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+        return { pendingUploads: s.pendingUploads.filter((u) => u.id !== id) };
+      }),
+
+    clearPendingUploads: () =>
+      set((s) => {
+        for (const u of s.pendingUploads) {
+          if (u.previewUrl) URL.revokeObjectURL(u.previewUrl);
+        }
+        return { pendingUploads: [] };
+      }),
+
+    sendMessage: async (rawText) => {
+      const settings = useSettingsStore.getState();
+      const ctx = settings.getAPICtx();
+      if (!ctx.model) {
+        set({ errorBanner: '尚未选择模型，请先在设置或输入框左下角选择一个模型。' });
+        return false;
+      }
+      const readyFiles = get()
+        .pendingUploads.filter((u) => u.status === 'ready' && u.file)
+        .map((u) => u.file!);
+      const quote = get().draftQuote.trim();
+      const baseText = rawText.trim();
+      const finalText = quote ? `> ${quote.replace(/\n/g, '\n> ')}\n\n${baseText}` : baseText;
+      if (!finalText && readyFiles.length === 0) return false;
+
+      const isNew = !get().activeConvId;
+      const convId = get().activeConvId || makeUUID();
+      const tempUserId = `tmp-u-${makeUUID()}`;
+      const tempAsstId = `tmp-a-${makeUUID()}`;
+      const now = Date.now() / 1000;
+
+      const optimisticUser: ChatMessage = {
+        id: tempUserId,
+        clientID: tempUserId,
+        role: 'user',
+        content: finalText,
+        status: 'done',
+        created_at: now,
+        attachments: readyFiles,
+        artifacts: [],
+        cards: [],
+        steps: [],
+        trace: [],
+        thinking: '',
+      };
+      const optimisticAsst: ChatMessage = {
+        id: tempAsstId,
+        clientID: tempAsstId,
+        role: 'assistant',
+        content: '',
+        status: 'running',
+        model: ctx.model,
+        created_at: now + 0.01,
+        attachments: [],
+        artifacts: [],
+        cards: [],
+        steps: [],
+        trace: [],
+        thinking: '',
+        progress: { label: '正在启动…', step_count: 0, elapsed_ms: 0 },
+      };
+
+      const projectId = isNew ? get().selectedProjectId : null;
+      get().clearPendingUploads();
+      set((s) => ({
+        activeConvId: convId,
+        draftQuote: '',
+        errorBanner: null,
+        messagesByConv: {
+          ...s.messagesByConv,
+          [convId]: [...(s.messagesByConv[convId] || []), optimisticUser, optimisticAsst],
+        },
+        conversations: s.conversations.some((c) => c.id === convId)
+          ? s.conversations.map((c) =>
+              c.id === convId ? { ...c, running: true, updated_at: now } : c,
+            )
+          : [
+              {
+                id: convId,
+                title: finalText.slice(0, 28) || '新对话',
+                model: ctx.model,
+                updated_at: now,
+                running: true,
+                pinned: false,
+                project_id: projectId,
+                preview: finalText.slice(0, 60),
+                loaded: true,
+              },
+              ...s.conversations,
+            ],
+      }));
+
+      try {
+        const res = await xuyuAPI.sendMessage(ctx, {
+          convId,
+          text: finalText,
+          attachments: readyFiles.map((f) => f.id),
+          projectId,
+        });
+        set((s) => {
+          const list = s.messagesByConv[convId] || [];
+          const next = list.map((m) => {
+            if (m.id === tempUserId) return { ...res.user_message, clientID: tempUserId };
+            if (m.id === tempAsstId) return { ...res.assistant_message, clientID: tempAsstId };
+            return m;
+          });
+          return {
+            messagesByConv: { ...s.messagesByConv, [convId]: next },
+            conversations: s.conversations.map((c) =>
+              c.id === convId ? { ...c, ...res.conversation, running: true } : c,
+            ),
+          };
+        });
+        if (res.assistant_message.run_id) {
+          startPollingRun(res.assistant_message.run_id, convId, res.assistant_message.id, false);
+        }
+        return true;
+      } catch (e) {
+        const msg = (e as Error).message;
+        set((s) => ({
+          errorBanner: msg,
+          messagesByConv: {
+            ...s.messagesByConv,
+            [convId]: (s.messagesByConv[convId] || []).map((m) =>
+              m.id === tempAsstId ? { ...m, status: 'error', error: msg } : m,
+            ),
+          },
+          conversations: s.conversations.map((c) =>
+            c.id === convId ? { ...c, running: false } : c,
+          ),
+        }));
+        return false;
+      }
+    },
+
+    sendSideMessage: async (rawText) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      const text = rawText.trim();
+      if (!text || !ctx.model) return false;
+      const parentKey = get().activeConvId || '__new__';
+      const sideConvId = get().sideConvIdByParent[parentKey] || makeUUID();
+      const tempUserId = `tmp-su-${makeUUID()}`;
+      const tempAsstId = `tmp-sa-${makeUUID()}`;
+      const now = Date.now() / 1000;
+
+      const uMsg: ChatMessage = {
+        id: tempUserId,
+        clientID: tempUserId,
+        role: 'user',
+        content: text,
+        status: 'done',
+        created_at: now,
+        attachments: [],
+        artifacts: [],
+        cards: [],
+        steps: [],
+        trace: [],
+        thinking: '',
+      };
+      const aMsg: ChatMessage = {
+        id: tempAsstId,
+        clientID: tempAsstId,
+        role: 'assistant',
+        content: '',
+        status: 'running',
+        model: ctx.model,
+        created_at: now + 0.01,
+        attachments: [],
+        artifacts: [],
+        cards: [],
+        steps: [],
+        trace: [],
+        thinking: '',
+        progress: { label: '思考中…', step_count: 0, elapsed_ms: 0 },
+      };
+
+      set((s) => ({
+        sideConvIdByParent: { ...s.sideConvIdByParent, [parentKey]: sideConvId },
+        sideMessagesByParent: {
+          ...s.sideMessagesByParent,
+          [parentKey]: [...(s.sideMessagesByParent[parentKey] || []), uMsg, aMsg],
+        },
+      }));
+
+      try {
+        const res = await xuyuAPI.sendMessage(ctx, {
+          convId: sideConvId,
+          text,
+          attachments: [],
+          ephemeral: true,
+          parentConvId: get().activeConvId,
+        });
+        set((s) => ({
+          sideMessagesByParent: {
+            ...s.sideMessagesByParent,
+            [parentKey]: (s.sideMessagesByParent[parentKey] || []).map((m) => {
+              if (m.id === tempUserId) return { ...res.user_message, clientID: tempUserId };
+              if (m.id === tempAsstId) return { ...res.assistant_message, clientID: tempAsstId };
+              return m;
+            }),
+          },
+        }));
+        if (res.assistant_message.run_id) {
+          startPollingRun(res.assistant_message.run_id, parentKey, res.assistant_message.id, true);
+        }
+        return true;
+      } catch (e) {
+        const msg = (e as Error).message;
+        set((s) => ({
+          sideMessagesByParent: {
+            ...s.sideMessagesByParent,
+            [parentKey]: (s.sideMessagesByParent[parentKey] || []).map((m) =>
+              m.id === tempAsstId ? { ...m, status: 'error', error: msg } : m,
+            ),
+          },
+        }));
+        return false;
+      }
+    },
+
+    clearSideChat: () => {
+      const parentKey = get().activeConvId || '__new__';
+      set((s) => {
+        const nextIds = { ...s.sideConvIdByParent };
+        delete nextIds[parentKey];
+        const nextMsgs = { ...s.sideMessagesByParent };
+        delete nextMsgs[parentKey];
+        return { sideConvIdByParent: nextIds, sideMessagesByParent: nextMsgs };
+      });
+    },
+
+    editAndResend: async (msgId, text) => {
+      const convId = get().activeConvId;
+      if (!convId || !text.trim()) return false;
+      const ctx = useSettingsStore.getState().getAPICtx();
+      try {
+        const res = await xuyuAPI.editAndResend(ctx, convId, msgId, text.trim());
+        const existing = get().messagesByConv[convId] || [];
+        const cutIdx = existing.findIndex((m) => m.id === msgId);
+        const prefix = cutIdx >= 0 ? existing.slice(0, cutIdx) : existing;
+        set((s) => ({
+          messagesByConv: {
+            ...s.messagesByConv,
+            [convId]: [...prefix, res.user_message, res.assistant_message],
+          },
+          conversations: s.conversations.map((c) =>
+            c.id === convId ? { ...c, ...res.conversation, running: true } : c,
+          ),
+        }));
+        if (res.assistant_message.run_id) {
+          startPollingRun(res.assistant_message.run_id, convId, res.assistant_message.id, false);
+        }
+        return true;
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+        return false;
+      }
+    },
+
+    stopActiveRun: async (runId) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      try {
+        await xuyuAPI.stopRun(ctx, runId);
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+      }
+    },
+
+    recallRun: async (runId) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      try {
+        const res = await xuyuAPI.recallRun(ctx, runId);
+        stopPoll(runId);
+        const convId = get().activeConvId;
+        if (convId) {
+          set((s) => ({
+            messagesByConv: {
+              ...s.messagesByConv,
+              [convId]: (s.messagesByConv[convId] || []).filter(
+                (m) => m.id !== res.user_msg_id && m.id !== res.asst_msg_id && m.run_id !== runId,
+              ),
+            },
+          }));
+        }
+        return res.text ?? null;
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+        return null;
+      }
+    },
+
+    sendNowRun: async (runId) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      try {
+        await xuyuAPI.sendNowRun(ctx, runId);
+        const convId = get().activeConvId;
+        if (convId) await get().selectConversation(convId);
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+      }
+    },
+
+    renameConversation: async (convId, title) => {
+      const clean = title.trim();
+      if (!clean) return;
+      const ctx = useSettingsStore.getState().getAPICtx();
+      set((s) => ({
+        conversations: s.conversations.map((c) => (c.id === convId ? { ...c, title: clean } : c)),
+      }));
+      try {
+        await xuyuAPI.renameConversation(ctx, convId, clean);
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+        void get().refreshConversations();
+      }
+    },
+
+    togglePinConversation: async (convId) => {
+      const conv = get().conversations.find((c) => c.id === convId);
+      if (!conv) return;
+      const nextPin = !conv.pinned;
+      const ctx = useSettingsStore.getState().getAPICtx();
+      set((s) => ({
+        conversations: s.conversations.map((c) => (c.id === convId ? { ...c, pinned: nextPin } : c)),
+      }));
+      try {
+        await xuyuAPI.setPinned(ctx, convId, nextPin);
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+        void get().refreshConversations();
+      }
+    },
+
+    deleteConversation: async (convId) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      for (const [rid, p] of activePolls) {
+        if (p.convId === convId) stopPoll(rid);
+      }
+      set((s) => {
+        const nextMsgs = { ...s.messagesByConv };
+        delete nextMsgs[convId];
+        return {
+          conversations: s.conversations.filter((c) => c.id !== convId),
+          messagesByConv: nextMsgs,
+          activeConvId: s.activeConvId === convId ? null : s.activeConvId,
+        };
+      });
+      try {
+        await xuyuAPI.deleteConversation(ctx, convId);
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+        void get().refreshConversations();
+      }
+    },
+
+    syncArtifactState: (artifactId, state) => {
+      // Optimistically update local message artifacts & cards
+      const patch = (msgs: ChatMessage[]) =>
+        msgs.map((m) => ({
+          ...m,
+          artifacts: m.artifacts.map((a) => (a.id === artifactId ? { ...a, state } : a)),
+          cards: m.cards.map((c) => (c.id === artifactId ? { ...c, state } : c)),
+        }));
+      const convId = get().activeConvId;
+      if (convId) {
+        set((s) => ({
+          messagesByConv: {
+            ...s.messagesByConv,
+            [convId]: patch(s.messagesByConv[convId] || []),
+          },
+          accountArtifacts: s.accountArtifacts.map((a) =>
+            a.id === artifactId ? { ...a, state } : a,
+          ),
+        }));
+      }
+
+      const prevTimer = syncTimers.get(artifactId);
+      if (prevTimer) window.clearTimeout(prevTimer);
+      const timer = window.setTimeout(() => {
+        const ctx = useSettingsStore.getState().getAPICtx();
+        if (!ctx.token) return;
+        xuyuAPI.syncArtifactState(ctx, artifactId, state).catch(() => {});
+        syncTimers.delete(artifactId);
+      }, 280);
+      syncTimers.set(artifactId, timer);
+    },
+
+    submitArtifact: async (artifactId, state, summary) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      const convId = get().activeConvId;
+      try {
+        const res = await xuyuAPI.submitArtifact(ctx, artifactId, state, summary, convId);
+        const targetConvId = res.conversation.id;
+        set((s) => {
+          const list = s.messagesByConv[targetConvId] || [];
+          const patched = list.map((m) => ({
+            ...m,
+            artifacts: m.artifacts.map((a) =>
+              a.id === artifactId ? { ...a, state, status: 'submitted' } : a,
+            ),
+            cards: m.cards.map((c) =>
+              c.id === artifactId ? { ...c, state, status: 'submitted' } : c,
+            ),
+          }));
+          return {
+            activeConvId: targetConvId,
+            messagesByConv: {
+              ...s.messagesByConv,
+              [targetConvId]: [...patched, res.assistant_message],
+            },
+            conversations: s.conversations.some((c) => c.id === targetConvId)
+              ? s.conversations.map((c) =>
+                  c.id === targetConvId ? { ...c, ...res.conversation, running: true } : c,
+                )
+              : [{ ...res.conversation, running: true }, ...s.conversations],
+          };
+        });
+        if (res.assistant_message.run_id) {
+          startPollingRun(res.assistant_message.run_id, targetConvId, res.assistant_message.id, false);
+        }
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+      }
+    },
+
+    togglePinArtifact: async (artifactId, pinned, meta) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      try {
+        if (pinned) {
+          await xuyuAPI.promoteArtifact(ctx, artifactId, meta);
+        } else {
+          await xuyuAPI.unpromoteArtifact(ctx, artifactId);
+        }
+        await get().refreshAccountArtifacts();
+        return true;
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+        return false;
+      }
+    },
+
+    deleteAccountArtifact: async (artifactId) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      set((s) => ({
+        accountArtifacts: s.accountArtifacts.filter((a) => a.id !== artifactId),
+      }));
+      try {
+        await xuyuAPI.deleteAccountArtifact(ctx, artifactId);
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+        void get().refreshAccountArtifacts();
+      }
+    },
+  };
+});

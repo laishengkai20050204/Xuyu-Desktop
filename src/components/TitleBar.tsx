@@ -1,0 +1,198 @@
+import React, { useEffect, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import {
+  Minus,
+  Moon,
+  PanelLeft,
+  PanelRight,
+  Search,
+  Square,
+  Sun,
+  X,
+  Copy,
+} from 'lucide-react';
+import { isTauriRuntime } from '../api/transport';
+import { useChatStore } from '../store/useChatStore';
+import { useSettingsStore } from '../store/useSettingsStore';
+import { Mascot } from './Mascot';
+
+interface TitleBarProps {
+  minimal?: boolean;
+}
+
+export const TitleBar: React.FC<TitleBarProps> = ({ minimal = false }) => {
+  const sidebarOpen = useChatStore((s) => s.sidebarOpen);
+  const setSidebarOpen = useChatStore((s) => s.setSidebarOpen);
+  const rightPanelOpen = useChatStore((s) => s.rightPanelOpen);
+  const setRightPanelOpen = useChatStore((s) => s.setRightPanelOpen);
+  const setCommandPaletteOpen = useChatStore((s) => s.setCommandPaletteOpen);
+  const activeConvId = useChatStore((s) => s.activeConvId);
+  const conversations = useChatStore((s) => s.conversations);
+
+  const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
+  const setAppearance = useSettingsStore((s) => s.setAppearance);
+
+  const [isMaximized, setIsMaximized] = useState(false);
+  const inTauri = isTauriRuntime();
+
+  const activeConv = conversations.find((c) => c.id === activeConvId);
+  const title = minimal ? '絮语' : activeConv?.title || '新对话';
+
+  useEffect(() => {
+    if (!inTauri) return;
+    const win = getCurrentWindow();
+    let unlisten: (() => void) | undefined;
+    win.isMaximized().then(setIsMaximized).catch(() => {});
+    win
+      .onResized(() => {
+        win.isMaximized().then(setIsMaximized).catch(() => {});
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [inTauri]);
+
+  const handleMinimize = () => {
+    if (inTauri) void getCurrentWindow().minimize();
+  };
+  const handleToggleMaximize = () => {
+    if (inTauri) void getCurrentWindow().toggleMaximize();
+  };
+  const handleClose = () => {
+    if (inTauri) void getCurrentWindow().close();
+  };
+  const toggleTheme = () => {
+    setAppearance(resolvedTheme === 'dark' ? 'light' : 'dark');
+  };
+
+  return (
+    <header
+      data-tauri-drag-region
+      className="relative z-40 flex h-[38px] shrink-0 items-center justify-between border-b select-none"
+      style={{
+        backgroundColor: minimal ? 'var(--bg)' : 'var(--bg)',
+        borderColor: minimal ? 'transparent' : 'var(--hairline)',
+      }}
+      onDoubleClick={(e) => {
+        if ((e.target as HTMLElement).closest('.no-drag')) return;
+        handleToggleMaximize();
+      }}
+    >
+      {/* Left Controls */}
+      <div className="flex items-center gap-1 pl-2.5">
+        {!minimal && (
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(!sidebarOpen)}
+            title={sidebarOpen ? '收起侧边栏 (Ctrl+B)' : '展开侧边栏 (Ctrl+B)'}
+            className="no-drag flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--surface-subtle)]"
+            style={{ color: 'var(--secondary-ink)' }}
+          >
+            <PanelLeft className="h-[15px] w-[15px]" />
+          </button>
+        )}
+        <div
+          data-tauri-drag-region
+          className="ml-1 flex items-center gap-2 text-[13px] font-medium"
+          style={{ color: 'var(--ink)' }}
+        >
+          {(!sidebarOpen || minimal) && <Mascot size={15} />}
+          <span data-tauri-drag-region className="max-w-[320px] truncate">
+            {title}
+          </span>
+          {!minimal && activeConv?.running && (
+            <span
+              className="inline-block h-1.5 w-1.5 rounded-full animate-pulse"
+              style={{ backgroundColor: 'var(--accent)' }}
+              title="正在回复"
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Right Actions + Windows Window Controls */}
+      <div className="flex h-full items-center">
+        <div className="flex items-center gap-0.5 pr-1.5">
+          {!minimal && (
+            <>
+              <button
+                type="button"
+                onClick={() => setCommandPaletteOpen(true)}
+                title="快速搜索 (Ctrl+K)"
+                className="no-drag flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] transition-colors hover:bg-[var(--surface-subtle)]"
+                style={{ color: 'var(--secondary-ink)' }}
+              >
+                <Search className="h-[13.5px] w-[13.5px]" />
+                <span className="hidden sm:inline font-mono text-[10.5px] opacity-70">Ctrl K</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightPanelOpen(!rightPanelOpen)}
+                title={rightPanelOpen ? '关闭右侧工作台' : '打开右侧工作台'}
+                className="no-drag flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--surface-subtle)]"
+                style={{
+                  color: rightPanelOpen ? 'var(--ink)' : 'var(--secondary-ink)',
+                  backgroundColor: rightPanelOpen ? 'var(--surface-subtle)' : undefined,
+                }}
+              >
+                <PanelRight className="h-[15px] w-[15px]" />
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={resolvedTheme === 'dark' ? '切换为浅色' : '切换为深色'}
+            className="no-drag flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--surface-subtle)]"
+            style={{ color: 'var(--secondary-ink)' }}
+          >
+            {resolvedTheme === 'dark' ? (
+              <Sun className="h-[14.5px] w-[14.5px]" />
+            ) : (
+              <Moon className="h-[14.5px] w-[14.5px]" />
+            )}
+          </button>
+        </div>
+
+        {/* Windows Caption Controls */}
+        <div className="no-drag flex h-full items-center">
+          <button
+            type="button"
+            onClick={handleMinimize}
+            title="最小化"
+            className="flex h-full w-11 items-center justify-center transition-colors hover:bg-[var(--surface-subtle)]"
+            style={{ color: 'var(--secondary-ink)' }}
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleMaximize}
+            title={isMaximized ? '还原' : '最大化'}
+            className="flex h-full w-11 items-center justify-center transition-colors hover:bg-[var(--surface-subtle)]"
+            style={{ color: 'var(--secondary-ink)' }}
+          >
+            {isMaximized ? (
+              <Copy className="h-3 w-3 rotate-90" />
+            ) : (
+              <Square className="h-3 w-3" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={handleClose}
+            title="关闭"
+            className="flex h-full w-11 items-center justify-center transition-colors hover:bg-[#e81123] hover:text-white"
+            style={{ color: 'var(--secondary-ink)' }}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+};

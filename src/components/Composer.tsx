@@ -1,0 +1,407 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  Brain,
+  ChevronDown,
+  File as FileIcon,
+  Loader2,
+  Paperclip,
+  Sparkles,
+  Square,
+  X,
+  Zap,
+} from 'lucide-react';
+import { useChatStore } from '../store/useChatStore';
+import { useSettingsStore } from '../store/useSettingsStore';
+import type { ThinkingEffort } from '../types/xuyu';
+import { formatBytes } from '../utils/format';
+
+interface ComposerProps {
+  externalDraft?: string | null;
+  onExternalDraftConsumed?: () => void;
+  activeRunId?: string | null;
+}
+
+const EFFORTS: { id: ThinkingEffort; label: string; icon: React.ReactNode }[] = [
+  { id: 'low', label: '快速', icon: <Zap className="h-3 w-3" /> },
+  { id: 'medium', label: '标准', icon: <Sparkles className="h-3 w-3" /> },
+  { id: 'high', label: '深度', icon: <Brain className="h-3 w-3" /> },
+];
+
+export const Composer: React.FC<ComposerProps> = ({
+  externalDraft,
+  onExternalDraftConsumed,
+  activeRunId,
+}) => {
+  const models = useSettingsStore((s) => s.models);
+  const model = useSettingsStore((s) => s.model);
+  const setModel = useSettingsStore((s) => s.setModel);
+  const effort = useSettingsStore((s) => s.effort);
+  const setEffort = useSettingsStore((s) => s.setEffort);
+
+  const pendingUploads = useChatStore((s) => s.pendingUploads);
+  const addPendingFiles = useChatStore((s) => s.addPendingFiles);
+  const removePendingUpload = useChatStore((s) => s.removePendingUpload);
+  const sendMessage = useChatStore((s) => s.sendMessage);
+  const stopActiveRun = useChatStore((s) => s.stopActiveRun);
+  const draftQuote = useChatStore((s) => s.draftQuote);
+  const setDraftQuote = useChatStore((s) => s.setDraftQuote);
+
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [dragging, setDragging] = useState(false);
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (externalDraft) {
+      setText(externalDraft);
+      onExternalDraftConsumed?.();
+      textareaRef.current?.focus();
+    }
+  }, [externalDraft, onExternalDraftConsumed]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, [text]);
+
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setModelOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onClick);
+    return () => window.removeEventListener('mousedown', onClick);
+  }, []);
+
+  const groupedModels = useMemo(() => {
+    const map = new Map<string, typeof models>();
+    for (const m of models) {
+      const g = m.group || '模型';
+      const arr = map.get(g) || [];
+      arr.push(m);
+      map.set(g, arr);
+    }
+    return Array.from(map.entries());
+  }, [models]);
+
+  const currentModelLabel = useMemo(() => {
+    return models.find((m) => m.id === model)?.label || model || '选择模型';
+  }, [models, model]);
+
+  const hasUploading = pendingUploads.some((u) => u.status === 'uploading');
+  const hasReadyFiles = pendingUploads.some((u) => u.status === 'ready');
+  const canSend = !sending && !hasUploading && (text.trim().length > 0 || hasReadyFiles || draftQuote.trim().length > 0);
+
+  const handleSend = async () => {
+    if (!canSend) return;
+    const toSend = text;
+    setText('');
+    setSending(true);
+    try {
+      const ok = await sendMessage(toSend);
+      if (!ok) setText(toSend);
+    } finally {
+      setSending(false);
+      textareaRef.current?.focus();
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === 'file') {
+        const f = it.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      void addPendingFiles(files);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length > 0) void addPendingFiles(files);
+  };
+
+  return (
+    <div
+      className="relative mx-auto w-full max-w-[820px] px-5 pb-4 pt-2"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={handleDrop}
+    >
+      {/* Drag overlay */}
+      {dragging && (
+        <div
+          className="pointer-events-none absolute inset-x-5 inset-y-2 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed text-[13.5px] font-medium"
+          style={{
+            backgroundColor: 'var(--card-glass)',
+            borderColor: 'var(--accent)',
+            color: 'var(--ink)',
+          }}
+        >
+          松开以上传文件或图片
+        </div>
+      )}
+
+      {/* Quote Banner */}
+      {draftQuote && (
+        <div
+          className="mb-2 flex items-start gap-2 rounded-xl border px-3 py-2 text-[12px]"
+          style={{
+            backgroundColor: 'var(--surface-subtle)',
+            borderColor: 'var(--hairline)',
+            color: 'var(--secondary-ink)',
+          }}
+        >
+          <span className="line-clamp-2 flex-1">引用：{draftQuote}</span>
+          <button
+            type="button"
+            onClick={() => setDraftQuote('')}
+            className="shrink-0 opacity-60 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Composer Card */}
+      <div
+        className="glass-card rounded-2xl transition-colors focus-within:border-[var(--border-focus)]"
+        style={{ backgroundColor: 'var(--surface)' }}
+      >
+        {/* Pending Uploads */}
+        {pendingUploads.length > 0 && (
+          <div className="flex flex-wrap gap-2 px-3.5 pt-3">
+            {pendingUploads.map((u) => (
+              <div
+                key={u.id}
+                className="flex items-center gap-2 rounded-lg border px-2 py-1 text-[12px]"
+                style={{
+                  backgroundColor: 'var(--surface-subtle)',
+                  borderColor: u.status === 'failed' ? 'var(--destructive)' : 'var(--hairline)',
+                }}
+              >
+                {u.isImage && u.previewUrl ? (
+                  <img src={u.previewUrl} alt="" className="h-6 w-6 rounded object-cover" />
+                ) : (
+                  <FileIcon className="h-3.5 w-3.5 opacity-60" />
+                )}
+                <div className="max-w-[140px]">
+                  <div className="truncate font-medium" style={{ color: 'var(--ink)' }}>
+                    {u.filename}
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--tertiary-ink)' }}>
+                    {u.status === 'uploading'
+                      ? '上传中…'
+                      : u.status === 'failed'
+                        ? u.error || '失败'
+                        : formatBytes(u.size)}
+                  </div>
+                </div>
+                {u.status === 'uploading' ? (
+                  <Loader2 className="h-3 w-3 animate-spin opacity-60" />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => removePendingUpload(u.id)}
+                    className="rounded p-0.5 hover:bg-[var(--surface)]"
+                    style={{ color: 'var(--tertiary-ink)' }}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Textarea */}
+        <textarea
+          ref={textareaRef}
+          rows={1}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onPaste={handlePaste}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+          placeholder="给絮语发消息…（Enter 发送，Shift+Enter 换行，支持粘贴图片与拖拽文件）"
+          className="max-h-[220px] min-h-[46px] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14.5px] leading-[1.6] outline-none placeholder:text-[var(--tertiary-ink)]"
+          style={{ color: 'var(--ink)' }}
+        />
+
+        {/* Bottom Toolbar */}
+        <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-0.5">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                const files = Array.from(e.target.files || []);
+                if (files.length > 0) void addPendingFiles(files);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="上传文件或图片"
+              className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--surface-subtle)]"
+              style={{ color: 'var(--secondary-ink)' }}
+            >
+              <Paperclip className="h-4 w-4" />
+            </button>
+
+            {/* Model Picker */}
+            <div className="relative" ref={menuRef}>
+              <button
+                type="button"
+                onClick={() => setModelOpen((v) => !v)}
+                className="flex h-7.5 max-w-[200px] items-center gap-1 rounded-lg px-2 text-[12.5px] font-medium transition-colors hover:bg-[var(--surface-subtle)]"
+                style={{ color: 'var(--ink)' }}
+              >
+                <span className="truncate">{currentModelLabel}</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
+              </button>
+
+              {modelOpen && (
+                <div
+                  className="animate-modal-in absolute bottom-9 left-0 z-50 max-h-[320px] w-[260px] overflow-y-auto rounded-xl border p-1.5"
+                  style={{
+                    backgroundColor: 'var(--surface)',
+                    borderColor: 'var(--hairline)',
+                    boxShadow: 'var(--shadow-lg)',
+                  }}
+                >
+                  {groupedModels.length === 0 ? (
+                    <div className="px-3 py-4 text-center text-[12px]" style={{ color: 'var(--tertiary-ink)' }}>
+                      暂无可用模型
+                    </div>
+                  ) : (
+                    groupedModels.map(([group, items]) => (
+                      <div key={group} className="mb-1.5 last:mb-0">
+                        <div
+                          className="px-2.5 py-1 text-[10.5px] font-medium uppercase tracking-wider"
+                          style={{ color: 'var(--tertiary-ink)' }}
+                        >
+                          {group}
+                        </div>
+                        {items.map((m) => {
+                          const selected = m.id === model;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                setModel(m.id);
+                                setModelOpen(false);
+                              }}
+                              className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--surface-subtle)]"
+                              style={{
+                                backgroundColor: selected ? 'var(--sidebar-active)' : undefined,
+                                color: 'var(--ink)',
+                              }}
+                            >
+                              <span className="truncate">{m.label}</span>
+                              {selected && (
+                                <span
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                  style={{ backgroundColor: 'var(--accent)' }}
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Effort Pill */}
+            <div
+              className="hidden sm:flex items-center rounded-lg p-0.5"
+              style={{ backgroundColor: 'var(--surface-subtle)' }}
+            >
+              {EFFORTS.map((ef) => {
+                const active = effort === ef.id;
+                return (
+                  <button
+                    key={ef.id}
+                    type="button"
+                    onClick={() => setEffort(ef.id)}
+                    className="flex h-6.5 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition-all"
+                    style={{
+                      backgroundColor: active ? 'var(--surface)' : 'transparent',
+                      color: active ? 'var(--ink)' : 'var(--tertiary-ink)',
+                      boxShadow: active ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
+                    }}
+                  >
+                    {ef.icon}
+                    <span>{ef.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Send / Stop */}
+          <div className="flex items-center gap-1.5">
+            {activeRunId && !text.trim() && !hasReadyFiles ? (
+              <button
+                type="button"
+                onClick={() => void stopActiveRun(activeRunId)}
+                title="停止生成"
+                className="flex h-8 w-8 items-center justify-center rounded-full transition-transform active:scale-95"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--on-accent)',
+                }}
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!canSend}
+                onClick={() => void handleSend()}
+                title="发送 (Enter)"
+                className="flex h-8 w-8 items-center justify-center rounded-full transition-all active:scale-95 disabled:opacity-30"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--on-accent)',
+                }}
+              >
+                <ArrowUp className="h-4 w-4 stroke-[2.2]" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

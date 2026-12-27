@@ -1,0 +1,24 @@
+[package]
+name = "xuyu-desktop"
+version = "0.1.0"
+description = "絮语 (Xuyu) — 极简多引擎 AI 智能体桌面工作台"
+authors = ["Xuyu"]
+edition = "2021"
+
+[lib]
+name = "xuyu_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-http = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-deep-link = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
