@@ -10,5 +10,6 @@ src-tauri/gen
 
 # Logs & OS
 *.log
+*.tsbuildinfo
 .DS_Store
 Thumbs.db
