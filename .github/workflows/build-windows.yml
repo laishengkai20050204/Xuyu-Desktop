@@ -40,22 +40,14 @@ jobs:
           Write-Host "Building version $ver"
           echo "APP_VERSION=$ver" >> $env:GITHUB_ENV
 
-          $conf = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
-          $conf.version = $ver
-          $conf | ConvertTo-Json -Depth 20 | Set-Content src-tauri/tauri.conf.json -Encoding UTF8
+          node -e "const fs=require('fs'); const p='src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.version=process.env.APP_VERSION; fs.writeFileSync(p, JSON.stringify(c, null, 2) + '\n', 'utf8');"
 
           $cargo = Get-Content src-tauri/Cargo.toml -Raw
           $cargo = $cargo -replace '(?m)^version = "[^"]+"', "version = `"$ver`""
-          Set-Content src-tauri/Cargo.toml $cargo -Encoding UTF8 -NoNewline
+          [System.IO.File]::WriteAllText((Resolve-Path src-tauri/Cargo.toml), $cargo, (New-Object System.Text.UTF8Encoding $false))
 
       - name: Install dependencies
-        shell: pwsh
-        run: |
-          npm ci --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "npm ci failed, falling back to npm install"
-            npm install --no-audit --no-fund
-          }
+        run: npm ci --no-audit --no-fund --registry=https://registry.npmjs.org
 
       - name: Build Tauri NSIS installer
         run: npx tauri build --bundles nsis
