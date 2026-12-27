@@ -5,9 +5,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Eye,
   Loader2,
   Terminal,
 } from 'lucide-react';
+import { isTauriRuntime } from '../api/transport';
+import { useChatStore } from '../store/useChatStore';
 import type { TraceItem } from '../types/xuyu';
 
 interface TracePanelProps {
@@ -37,6 +40,17 @@ function displayStepName(name?: string | null): string {
   if (!name) return '工具';
   return STEP_LABELS[name.toLowerCase()] || name;
 }
+
+const LOCAL_PREVIEWABLE_TOOLS = new Set([
+  'local_write',
+  'local_edit',
+  'local_read',
+  'local_list',
+  'mcp__xuyu__local_write',
+  'mcp__xuyu__local_edit',
+  'mcp__xuyu__local_read',
+  'mcp__xuyu__local_list',
+]);
 
 export const TracePanel: React.FC<TracePanelProps> = ({
   items,
@@ -134,6 +148,10 @@ export const TracePanel: React.FC<TracePanelProps> = ({
             // Tool step
             const isExpanded = Boolean(expandedSteps[item.id]);
             const hasDetails = Boolean(item.input?.trim() || item.result?.trim());
+            const canQuickPreview =
+              isTauriRuntime() &&
+              LOCAL_PREVIEWABLE_TOOLS.has((item.name || '').toLowerCase()) &&
+              Boolean(item.detail?.trim());
             return (
               <div
                 key={item.id}
@@ -143,48 +161,73 @@ export const TracePanel: React.FC<TracePanelProps> = ({
                   borderColor: 'var(--hairline)',
                 }}
               >
-                <button
-                  type="button"
-                  disabled={!hasDetails}
-                  onClick={() => hasDetails && toggleStep(item.id)}
-                  className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] disabled:cursor-default"
-                >
-                  {item.running ? (
-                    <Loader2
-                      className="h-3.5 w-3.5 shrink-0 animate-spin"
-                      style={{ color: 'var(--ink)' }}
-                    />
-                  ) : item.failed ? (
-                    <AlertCircle
-                      className="h-3.5 w-3.5 shrink-0"
-                      style={{ color: 'var(--destructive)' }}
-                    />
-                  ) : item.result !== undefined && item.result !== null ? (
-                    <CheckCircle2
-                      className="h-3.5 w-3.5 shrink-0"
-                      style={{ color: 'var(--success)' }}
-                    />
-                  ) : (
-                    <Terminal className="h-3.5 w-3.5 shrink-0 opacity-60" />
-                  )}
-                  <span className="font-mono-code font-medium" style={{ color: 'var(--ink)' }}>
-                    {displayStepName(item.name)}
-                  </span>
-                  {item.detail && (
-                    <span
-                      className="min-w-0 flex-1 truncate text-[11.5px]"
-                      style={{ color: 'var(--tertiary-ink)' }}
-                    >
-                      {item.detail}
+                <div className="flex w-full items-center gap-1 pr-1.5">
+                  <button
+                    type="button"
+                    disabled={!hasDetails}
+                    onClick={() => hasDetails && toggleStep(item.id)}
+                    className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left text-[12px] disabled:cursor-default"
+                  >
+                    {item.running ? (
+                      <Loader2
+                        className="h-3.5 w-3.5 shrink-0 animate-spin"
+                        style={{ color: 'var(--ink)' }}
+                      />
+                    ) : item.failed ? (
+                      <AlertCircle
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: 'var(--destructive)' }}
+                      />
+                    ) : item.result !== undefined && item.result !== null ? (
+                      <CheckCircle2
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: 'var(--success)' }}
+                      />
+                    ) : (
+                      <Terminal className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                    )}
+                    <span className="font-mono-code font-medium" style={{ color: 'var(--ink)' }}>
+                      {displayStepName(item.name)}
                     </span>
+                    {item.detail && (
+                      <span
+                        className="min-w-0 flex-1 truncate text-[11.5px]"
+                        style={{ color: 'var(--tertiary-ink)' }}
+                      >
+                        {item.detail}
+                      </span>
+                    )}
+                    {hasDetails && (
+                      <ChevronRight
+                        className={`h-3 w-3 shrink-0 transition-transform ${isExpanded ? 'rotate-90' : ''}`}
+                        style={{ color: 'var(--tertiary-ink)' }}
+                      />
+                    )}
+                  </button>
+                  {canQuickPreview && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const st = useChatStore.getState();
+                        const activeConv = st.activeConvId
+                          ? st.conversations.find((c) => c.id === st.activeConvId)
+                          : undefined;
+                        st.openPreview({
+                          type: 'local-file',
+                          path: item.detail!.trim(),
+                          defaultCwd: activeConv?.local_cwd || '',
+                        });
+                      }}
+                      title="预览文件"
+                      className="flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-medium transition-colors hover:bg-[var(--surface-subtle)]"
+                      style={{ color: 'var(--secondary-ink)' }}
+                    >
+                      <Eye className="h-3 w-3" />
+                      预览
+                    </button>
                   )}
-                  {hasDetails && (
-                    <ChevronRight
-                      className={`h-3 w-3 shrink-0 transition-transform ${isExpanded ? 'rotate-90' : ''}`}
-                      style={{ color: 'var(--tertiary-ink)' }}
-                    />
-                  )}
-                </button>
+                </div>
                 {isExpanded && hasDetails && (
                   <div
                     className="space-y-2 border-t px-2.5 py-2 font-mono-code text-[11px]"

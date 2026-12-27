@@ -659,7 +659,8 @@ export type SettingsTab =
 export type PreviewTarget =
   | { type: 'artifact-file'; file: FileAttachment }
   | { type: 'artifact-card'; card: ArtifactCard }
-  | { type: 'workspace-file'; convId: string; item: WorkspaceFileItem };
+  | { type: 'workspace-file'; convId: string; item: WorkspaceFileItem }
+  | { type: 'local-file'; path: string; defaultCwd?: string; title?: string };
 
 export function userDisplayName(user: UserProfile | null): string {
   if (!user) return '未登录';

@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -18,6 +18,8 @@ const MAX_LIST_ENTRIES: usize = 300;
 const MAX_SEARCH_HITS: usize = 100;
 const MAX_SEARCH_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_SEARCH_DEPTH: usize = 8;
+const MAX_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
+const MAX_BINARY_PREVIEW_BYTES: u64 = 15 * 1024 * 1024;
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "__pycache__"];
 
 #[derive(Debug, Serialize)]
@@ -31,6 +33,366 @@ pub struct LocalEnv {
 pub struct LocalToolResult {
     pub ok: bool,
     pub output: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocalDirEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_at: f64,
+    pub kind: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocalDirListing {
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<LocalDirEntry>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocalFilePreview {
+    pub path: String,
+    pub name: String,
+    pub exists: bool,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mime: String,
+    pub kind: String,
+    pub language: String,
+    pub text: Option<String>,
+    pub truncated: bool,
+    pub data_base64: Option<String>,
+    pub entries: Option<Vec<LocalDirEntry>>,
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i] as u32;
+        let b1 = if i + 1 < bytes.len() { bytes[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < bytes.len() { bytes[i + 2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if i + 1 < bytes.len() {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < bytes.len() {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+fn classify_file(path: &Path) -> (&'static str, &'static str, &'static str) {
+    let name_lower = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if name_lower == "dockerfile" {
+        return ("code", "text/plain", "dockerfile");
+    }
+    if name_lower == "makefile" {
+        return ("code", "text/plain", "makefile");
+    }
+    if name_lower == ".env" || name_lower == ".gitignore" || name_lower == ".editorconfig" {
+        return ("text", "text/plain", "bash");
+    }
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => ("image", "image/png", ""),
+        "jpg" | "jpeg" => ("image", "image/jpeg", ""),
+        "webp" => ("image", "image/webp", ""),
+        "gif" => ("image", "image/gif", ""),
+        "bmp" => ("image", "image/bmp", ""),
+        "ico" => ("image", "image/x-icon", ""),
+        "avif" => ("image", "image/avif", ""),
+        "svg" => ("svg", "image/svg+xml", "xml"),
+        "html" | "htm" => ("html", "text/html", "xml"),
+        "pdf" => ("pdf", "application/pdf", ""),
+        "md" | "markdown" | "mdx" => ("markdown", "text/markdown", "markdown"),
+        "ts" | "mts" | "cts" => ("code", "text/plain", "typescript"),
+        "tsx" => ("code", "text/plain", "typescript"),
+        "js" | "mjs" | "cjs" => ("code", "text/plain", "javascript"),
+        "jsx" => ("code", "text/plain", "javascript"),
+        "py" | "pyw" => ("code", "text/plain", "python"),
+        "rs" => ("code", "text/plain", "rust"),
+        "go" => ("code", "text/plain", "go"),
+        "java" => ("code", "text/plain", "java"),
+        "kt" | "kts" => ("code", "text/plain", "kotlin"),
+        "c" => ("code", "text/plain", "c"),
+        "h" => ("code", "text/plain", "c"),
+        "cpp" | "cc" | "cxx" | "hpp" => ("code", "text/plain", "cpp"),
+        "cs" => ("code", "text/plain", "csharp"),
+        "css" => ("code", "text/css", "css"),
+        "scss" => ("code", "text/plain", "scss"),
+        "less" => ("code", "text/plain", "less"),
+        "json" => ("code", "application/json", "json"),
+        "yaml" | "yml" => ("code", "text/plain", "yaml"),
+        "toml" => ("code", "text/plain", "ini"),
+        "xml" => ("code", "application/xml", "xml"),
+        "sql" => ("code", "text/plain", "sql"),
+        "sh" | "bash" | "zsh" => ("code", "text/plain", "bash"),
+        "ps1" | "psm1" => ("code", "text/plain", "powershell"),
+        "bat" | "cmd" => ("code", "text/plain", "dos"),
+        "ini" | "cfg" | "conf" => ("code", "text/plain", "ini"),
+        "txt" | "log" | "env" | "gitignore" => ("text", "text/plain", ""),
+        "csv" | "tsv" => ("text", "text/csv", ""),
+        _ => ("unknown", "application/octet-stream", ""),
+    }
+}
+
+fn read_dir_entries(dir: &Path, limit: usize) -> Vec<LocalDirEntry> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<LocalDirEntry> = Vec::new();
+    for item in rd.filter_map(|e| e.ok()) {
+        let name = item.file_name().to_string_lossy().to_string();
+        let p = item.path();
+        let meta = item.metadata().ok();
+        let is_dir = item
+            .file_type()
+            .map(|t| t.is_dir())
+            .unwrap_or_else(|_| meta.as_ref().map(|m| m.is_dir()).unwrap_or(false));
+        let size = if is_dir {
+            0
+        } else {
+            meta.as_ref().map(|m| m.len()).unwrap_or(0)
+        };
+        let modified_at = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        let kind = if is_dir {
+            "dir".to_string()
+        } else {
+            let (k, _, _) = classify_file(&p);
+            if k == "unknown" { "binary".to_string() } else { k.to_string() }
+        };
+        entries.push(LocalDirEntry {
+            name,
+            path: p.display().to_string(),
+            is_dir,
+            size,
+            modified_at,
+            kind,
+        });
+    }
+    entries.sort_by(|a, b| {
+        let ah = a.name.starts_with('.');
+        let bh = b.name.starts_with('.');
+        (!a.is_dir)
+            .cmp(&(!b.is_dir))
+            .then_with(|| ah.cmp(&bh))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    if entries.len() > limit {
+        entries.truncate(limit);
+    }
+    entries
+}
+
+#[tauri::command]
+pub async fn read_local_file_preview(
+    path: String,
+    default_cwd: Option<String>,
+) -> Result<LocalFilePreview, String> {
+    let cwd = default_cwd.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved = resolve_path(&path, &cwd);
+        let name = resolved
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| resolved.display().to_string());
+        if !resolved.exists() {
+            return LocalFilePreview {
+                path: resolved.display().to_string(),
+                name,
+                exists: false,
+                is_dir: false,
+                size: 0,
+                mime: "application/octet-stream".to_string(),
+                kind: "binary".to_string(),
+                language: String::new(),
+                text: None,
+                truncated: false,
+                data_base64: None,
+                entries: None,
+            };
+        }
+        if resolved.is_dir() {
+            let entries = read_dir_entries(&resolved, 200);
+            return LocalFilePreview {
+                path: resolved.display().to_string(),
+                name,
+                exists: true,
+                is_dir: true,
+                size: 0,
+                mime: "inode/directory".to_string(),
+                kind: "dir".to_string(),
+                language: String::new(),
+                text: None,
+                truncated: false,
+                data_base64: None,
+                entries: Some(entries),
+            };
+        }
+
+        let size = fs::metadata(&resolved).map(|m| m.len()).unwrap_or(0);
+        let (raw_kind, raw_mime, raw_lang) = classify_file(&resolved);
+
+        let mut kind = raw_kind;
+        let mut mime = raw_mime;
+        let mut truncated = false;
+        let mut text: Option<String> = None;
+        let mut data_base64: Option<String> = None;
+
+        if kind == "image" || kind == "pdf" {
+            if size > MAX_BINARY_PREVIEW_BYTES {
+                truncated = true;
+            } else if let Ok(bytes) = fs::read(&resolved) {
+                data_base64 = Some(base64_encode(&bytes));
+            }
+        } else {
+            // Read up to MAX_TEXT_PREVIEW_BYTES for text/code/svg/html/markdown or unknown sniff
+            let mut buf = Vec::new();
+            if let Ok(f) = File::open(&resolved) {
+                let _ = f.take((MAX_TEXT_PREVIEW_BYTES as u64) + 1).read_to_end(&mut buf);
+            }
+            if buf.len() > MAX_TEXT_PREVIEW_BYTES {
+                buf.truncate(MAX_TEXT_PREVIEW_BYTES);
+                truncated = true;
+            } else if size > MAX_TEXT_PREVIEW_BYTES as u64 {
+                truncated = true;
+            }
+
+            if kind == "unknown" {
+                let sample = &buf[..buf.len().min(1024)];
+                let has_nul = sample.iter().any(|&b| b == 0);
+                if !has_nul {
+                    kind = "text";
+                    mime = "text/plain";
+                    text = Some(String::from_utf8_lossy(&buf).into_owned());
+                } else {
+                    kind = "binary";
+                }
+            } else {
+                text = Some(String::from_utf8_lossy(&buf).into_owned());
+            }
+        }
+
+        LocalFilePreview {
+            path: resolved.display().to_string(),
+            name,
+            exists: true,
+            is_dir: false,
+            size,
+            mime: mime.to_string(),
+            kind: kind.to_string(),
+            language: raw_lang.to_string(),
+            text,
+            truncated,
+            data_base64,
+            entries: None,
+        }
+    })
+    .await
+    .map_err(|e| format!("读取本地文件预览异常：{e}"))
+}
+
+#[tauri::command]
+pub async fn list_local_dir(
+    path: Option<String>,
+    default_cwd: Option<String>,
+) -> Result<LocalDirListing, String> {
+    let cwd = default_cwd.unwrap_or_default();
+    let raw = path.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = if raw.trim().is_empty() {
+            resolve_base_dir(&cwd)
+        } else {
+            resolve_path(&raw, &cwd)
+        };
+        if !root.is_dir() {
+            return Err(format!("目录不存在：{}", root.display()));
+        }
+        let parent = root.parent().map(|p| p.display().to_string());
+        let entries = read_dir_entries(&root, 300);
+        Ok(LocalDirListing {
+            path: root.display().to_string(),
+            parent,
+            entries,
+        })
+    })
+    .await
+    .map_err(|e| format!("读取本地目录异常：{e}"))?
+}
+
+#[tauri::command]
+pub async fn reveal_local_path(
+    path: String,
+    default_cwd: Option<String>,
+) -> Result<(), String> {
+    let cwd = default_cwd.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved = resolve_path(&path, &cwd);
+        if !resolved.exists() {
+            return Err(format!("路径不存在：{}", resolved.display()));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut c = Command::new("explorer.exe");
+            if resolved.is_file() {
+                c.arg(format!("/select,{}", resolved.display()));
+            } else {
+                c.arg(resolved.as_os_str());
+            }
+            c.spawn().map_err(|e| format!("打开资源管理器失败：{e}"))?;
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut c = Command::new("open");
+            if resolved.is_file() {
+                c.arg("-R").arg(&resolved);
+            } else {
+                c.arg(&resolved);
+            }
+            c.spawn().map_err(|e| format!("打开访达失败：{e}"))?;
+            return Ok(());
+        }
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        {
+            let target = if resolved.is_file() {
+                resolved.parent().unwrap_or(&resolved)
+            } else {
+                &resolved
+            };
+            Command::new("xdg-open")
+                .arg(target)
+                .spawn()
+                .map_err(|e| format!("打开文件管理器失败：{e}"))?;
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| format!("显示文件位置异常：{e}"))?
 }
 
 fn detect_home_dir() -> String {

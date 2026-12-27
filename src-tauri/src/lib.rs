@@ -13,7 +13,10 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             local_tools::get_local_env,
-            local_tools::run_local_tool
+            local_tools::run_local_tool,
+            local_tools::read_local_file_preview,
+            local_tools::list_local_dir,
+            local_tools::reveal_local_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running Xuyu Desktop");
