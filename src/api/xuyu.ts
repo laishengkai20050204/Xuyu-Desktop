@@ -32,7 +32,160 @@ import type {
   UserProfile,
   WorkspaceFileItem,
 } from '../types/xuyu';
-import { buildApiUrl, httpFetch, normalizeV2Base, parseErrorResponse } from './transport';
+import { APIError, buildApiUrl, httpFetch, normalizeV2Base, parseErrorResponse } from './transport';
+
+export interface TransferProgress {
+  loaded: number;
+  total: number;
+  progress: number;
+  speedBps: number;
+}
+
+class XhrFallbackError extends Error {
+  constructor() {
+    super('XHR_FALLBACK');
+    this.name = 'XhrFallbackError';
+  }
+}
+
+function makeProgressTracker(onProgress?: (p: TransferProgress) => void) {
+  let lastEmit = 0;
+  let lastTime = performance.now();
+  let lastLoaded = 0;
+  let smoothSpeed = 0;
+
+  return (loaded: number, total: number, force = false) => {
+    if (!onProgress) return;
+    const now = performance.now();
+    const dt = (now - lastTime) / 1000;
+    if (dt >= 0.12) {
+      const instSpeed = Math.max(0, (loaded - lastLoaded) / dt);
+      smoothSpeed = smoothSpeed > 0 ? smoothSpeed * 0.6 + instSpeed * 0.4 : instSpeed;
+      lastTime = now;
+      lastLoaded = loaded;
+    }
+    if (!force && now - lastEmit < 80) return;
+    lastEmit = now;
+    const progress = total > 0 ? Math.min(1, Math.max(0, loaded / total)) : 0;
+    onProgress({ loaded, total, progress, speedBps: smoothSpeed });
+  };
+}
+
+function xhrTransfer(opts: {
+  method: 'GET' | 'POST';
+  url: string;
+  headers: Record<string, string>;
+  body?: XMLHttpRequestBodyInit;
+  responseType: 'json' | 'arraybuffer';
+  uploadProgress?: (p: TransferProgress) => void;
+  downloadProgress?: (p: TransferProgress) => void;
+  totalHint?: number;
+}): Promise<{ data: unknown; contentType: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(opts.method, opts.url, true);
+    xhr.responseType = opts.responseType;
+    for (const [k, v] of Object.entries(opts.headers)) {
+      xhr.setRequestHeader(k, v);
+    }
+
+    const upTracker = makeProgressTracker(opts.uploadProgress);
+    const downTracker = makeProgressTracker(opts.downloadProgress);
+
+    if (opts.uploadProgress && xhr.upload) {
+      xhr.upload.onprogress = (ev) => {
+        const total = ev.lengthComputable && ev.total > 0 ? ev.total : opts.totalHint || 0;
+        upTracker(ev.loaded, total, ev.loaded >= total && total > 0);
+      };
+    }
+    if (opts.downloadProgress) {
+      xhr.onprogress = (ev) => {
+        const total = ev.lengthComputable && ev.total > 0 ? ev.total : opts.totalHint || 0;
+        downTracker(ev.loaded, total, ev.loaded >= total && total > 0);
+      };
+    }
+
+    xhr.onerror = () => reject(new XhrFallbackError());
+    xhr.onabort = () => reject(new Error('传输已取消。'));
+    xhr.onload = () => {
+      const contentType = xhr.getResponseHeader('Content-Type') || 'application/octet-stream';
+      if (xhr.status === 0) {
+        reject(new XhrFallbackError());
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (opts.uploadProgress) {
+          upTracker(opts.totalHint || 1, opts.totalHint || 1, true);
+        }
+        if (opts.downloadProgress) {
+          const bytesLen =
+            opts.responseType === 'arraybuffer' && xhr.response instanceof ArrayBuffer
+              ? xhr.response.byteLength
+              : opts.totalHint || 0;
+          downTracker(bytesLen, bytesLen, true);
+        }
+        resolve({ data: xhr.response, contentType });
+        return;
+      }
+
+      let message = '';
+      try {
+        if (opts.responseType === 'json' && xhr.response && typeof xhr.response === 'object') {
+          message = (xhr.response as { error?: { message?: string } }).error?.message || '';
+        } else if (opts.responseType === 'arraybuffer' && xhr.response instanceof ArrayBuffer) {
+          const text = new TextDecoder('utf-8').decode(xhr.response);
+          const parsed = JSON.parse(text) as { error?: { message?: string } };
+          message = parsed?.error?.message || '';
+        }
+      } catch {
+        // ignore parse errors
+      }
+      if (!message && xhr.status === 413) {
+        message = '文件太大，超过服务器上传限制（最大 500 MB）。';
+      }
+      if (!message) {
+        message = `请求失败（HTTP ${xhr.status}）`;
+      }
+      reject(new APIError(xhr.status, message));
+    };
+
+    xhr.send(opts.body);
+  });
+}
+
+async function readFetchBytesWithProgress(
+  res: Response,
+  onProgress?: (p: TransferProgress) => void,
+): Promise<{ bytes: Uint8Array; contentType: string }> {
+  const contentType = res.headers.get('Content-Type') || 'application/octet-stream';
+  const total = Number(res.headers.get('Content-Length') || 0) || 0;
+  if (!onProgress || !res.body) {
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    onProgress?.({ loaded: bytes.byteLength, total: total || bytes.byteLength, progress: 1, speedBps: 0 });
+    return { bytes, contentType };
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  const track = makeProgressTracker(onProgress);
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      track(loaded, total || 0, false);
+    }
+  }
+  const out = new Uint8Array(loaded);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  track(loaded, total || loaded, true);
+  return { bytes: out, contentType };
+}
 
 export interface APICtx {
   baseURL: string;
@@ -368,43 +521,78 @@ export const xuyuAPI = {
     ctx: Pick<APICtx, 'baseURL' | 'token'>,
     file: File,
     convId?: string | null,
+    onProgress?: (p: TransferProgress) => void,
   ): Promise<FileAttachment> {
     const url = buildApiUrl(ctx.baseURL, '/files');
-    const bytes = new Uint8Array(await file.arrayBuffer());
     const extra: Record<string, string> = {
       'Content-Type': file.type || 'application/octet-stream',
       'X-Filename': encodeURIComponent(file.name || 'file'),
     };
     if (convId) extra['X-Conv-Id'] = convId;
+    const headers = authHeaders(ctx, extra);
+
+    if (typeof XMLHttpRequest !== 'undefined') {
+      try {
+        const { data } = await xhrTransfer({
+          method: 'POST',
+          url,
+          headers,
+          body: file,
+          responseType: 'json',
+          uploadProgress: onProgress,
+          totalHint: file.size,
+        });
+        const dto = data as { file: FileAttachment };
+        if (dto?.file) return dto.file;
+      } catch (err) {
+        if (!(err instanceof XhrFallbackError)) {
+          throw err;
+        }
+      }
+    }
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
     const res = await httpFetch(url, {
       method: 'POST',
-      headers: authHeaders(ctx, extra),
+      headers,
       body: bytes,
     });
     if (!res.ok) {
       throw await parseErrorResponse(res);
     }
     const dto = (await res.json()) as { file: FileAttachment };
+    onProgress?.({ loaded: file.size, total: file.size, progress: 1, speedBps: 0 });
     return dto.file;
   },
 
   async downloadFileBytes(
     ctx: Pick<APICtx, 'baseURL' | 'token'>,
     fileId: string,
+    onProgress?: (p: TransferProgress) => void,
   ): Promise<{ bytes: Uint8Array; contentType: string }> {
     const url = buildApiUrl(ctx.baseURL, `/files/${encodeURIComponent(fileId)}`);
-    const res = await httpFetch(url, {
-      method: 'GET',
-      headers: authHeaders(ctx),
-    });
+    const headers = authHeaders(ctx);
+
+    if (onProgress && typeof XMLHttpRequest !== 'undefined') {
+      try {
+        const { data, contentType } = await xhrTransfer({
+          method: 'GET',
+          url,
+          headers,
+          responseType: 'arraybuffer',
+          downloadProgress: onProgress,
+        });
+        return { bytes: new Uint8Array(data as ArrayBuffer), contentType };
+      } catch (err) {
+        if (!(err instanceof XhrFallbackError)) throw err;
+      }
+    }
+
+    const res = await httpFetch(url, { method: 'GET', headers });
     if (!res.ok) {
       throw await parseErrorResponse(res);
     }
-    const buf = await res.arrayBuffer();
-    return {
-      bytes: new Uint8Array(buf),
-      contentType: res.headers.get('Content-Type') || 'application/octet-stream',
-    };
+    return readFetchBytesWithProgress(res, onProgress);
   },
 
   async listWorkspaceFiles(
@@ -423,23 +611,34 @@ export const xuyuAPI = {
     ctx: Pick<APICtx, 'baseURL' | 'token'>,
     convId: string,
     path: string,
+    onProgress?: (p: TransferProgress) => void,
   ): Promise<{ bytes: Uint8Array; contentType: string }> {
     const url = buildApiUrl(
       ctx.baseURL,
       `/conversations/${encodeURIComponent(convId)}/workspace-file?path=${encodeURIComponent(path)}`,
     );
-    const res = await httpFetch(url, {
-      method: 'GET',
-      headers: authHeaders(ctx),
-    });
+    const headers = authHeaders(ctx);
+
+    if (onProgress && typeof XMLHttpRequest !== 'undefined') {
+      try {
+        const { data, contentType } = await xhrTransfer({
+          method: 'GET',
+          url,
+          headers,
+          responseType: 'arraybuffer',
+          downloadProgress: onProgress,
+        });
+        return { bytes: new Uint8Array(data as ArrayBuffer), contentType };
+      } catch (err) {
+        if (!(err instanceof XhrFallbackError)) throw err;
+      }
+    }
+
+    const res = await httpFetch(url, { method: 'GET', headers });
     if (!res.ok) {
       throw await parseErrorResponse(res);
     }
-    const buf = await res.arrayBuffer();
-    return {
-      bytes: new Uint8Array(buf),
-      contentType: res.headers.get('Content-Type') || 'application/octet-stream',
-    };
+    return readFetchBytesWithProgress(res, onProgress);
   },
 
   // ==================== Artifacts ====================

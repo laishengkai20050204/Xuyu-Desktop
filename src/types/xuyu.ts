@@ -639,6 +639,18 @@ export interface PendingUpload {
   status: 'uploading' | 'ready' | 'failed';
   file?: FileAttachment;
   error?: string;
+  progress?: number;
+  loadedBytes?: number;
+  speedBps?: number;
+}
+
+export interface ActiveDownload {
+  id: string;
+  filename: string;
+  loaded: number;
+  total: number;
+  progress: number;
+  speedBps: number;
 }
 
 export interface PendingLocalRef {

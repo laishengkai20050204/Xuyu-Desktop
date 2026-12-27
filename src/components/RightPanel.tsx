@@ -25,10 +25,8 @@ import {
   getAuthenticatedText,
   getWorkspaceBlobUrl,
   getWorkspaceText,
-  saveBytesToDisk,
 } from '../api/fileCache';
 import { isTauriRuntime } from '../api/transport';
-import { xuyuAPI } from '../api/xuyu';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import {
@@ -615,10 +613,7 @@ const PreviewPane: React.FC<{ target: PreviewTarget | null }> = ({ target }) => 
               </button>
               <button
                 type="button"
-                onClick={async () => {
-                  const { bytes, contentType } = await xuyuAPI.downloadFileBytes({ baseURL, token }, f.id);
-                  await saveBytesToDisk(bytes, f.name, contentType);
-                }}
+                onClick={() => void useChatStore.getState().downloadAndSaveFile(f.id, f.name, f.mime)}
                 className="flex items-center gap-1 rounded px-2 py-1 hover:bg-[var(--surface-subtle)]"
                 style={{ color: 'var(--secondary-ink)' }}
               >
@@ -663,10 +658,7 @@ const PreviewPane: React.FC<{ target: PreviewTarget | null }> = ({ target }) => 
         </div>
         <button
           type="button"
-          onClick={async () => {
-            const { bytes, contentType } = await xuyuAPI.downloadFileBytes({ baseURL, token }, f.id);
-            await saveBytesToDisk(bytes, f.name, contentType);
-          }}
+          onClick={() => void useChatStore.getState().downloadAndSaveFile(f.id, f.name, f.mime)}
           className="flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[12.5px] font-medium"
           style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
         >
@@ -735,14 +727,11 @@ const PreviewPane: React.FC<{ target: PreviewTarget | null }> = ({ target }) => 
           </span>
           <button
             type="button"
-            onClick={async () => {
-              const { bytes, contentType } = await xuyuAPI.downloadWorkspaceFileBytes(
-                { baseURL, token },
-                target.convId,
-                item.path,
-              );
-              await saveBytesToDisk(bytes, item.name, contentType);
-            }}
+            onClick={() =>
+              void useChatStore
+                .getState()
+                .downloadAndSaveWorkspaceFile(target.convId, item.path, item.name, item.mime)
+            }
             className="flex items-center gap-1 rounded px-2 py-1 hover:bg-[var(--surface-subtle)]"
             style={{ color: 'var(--secondary-ink)' }}
           >
@@ -921,8 +910,6 @@ const WorkspacePane: React.FC = () => {
   const loadingWorkspace = useChatStore((s) => s.loadingWorkspace);
   const refreshWorkspaceFiles = useChatStore((s) => s.refreshWorkspaceFiles);
   const openPreview = useChatStore((s) => s.openPreview);
-  const baseURL = useSettingsStore((s) => s.baseURL);
-  const token = useSettingsStore((s) => s.token);
 
   const activeConv = activeConvId ? conversations.find((c) => c.id === activeConvId) : undefined;
   const isLocalConv = activeConv?.execution_mode === 'local' && isTauriRuntime();
@@ -951,14 +938,11 @@ const WorkspacePane: React.FC = () => {
     grouped.set(it.folder, arr);
   }
 
-  const handleSave = async (e: React.MouseEvent, item: WorkspaceFileItem) => {
+  const handleSave = (e: React.MouseEvent, item: WorkspaceFileItem) => {
     e.stopPropagation();
-    const { bytes, contentType } = await xuyuAPI.downloadWorkspaceFileBytes(
-      { baseURL, token },
-      activeConvId,
-      item.path,
-    );
-    await saveBytesToDisk(bytes, item.name, contentType);
+    void useChatStore
+      .getState()
+      .downloadAndSaveWorkspaceFile(activeConvId, item.path, item.name, item.mime);
   };
 
   return (

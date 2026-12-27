@@ -5,12 +5,13 @@ import {
   sendNotification,
 } from '@tauri-apps/plugin-notification';
 import { create } from 'zustand';
-import { clearFileCache } from '../api/fileCache';
+import { clearFileCache, saveBytesToDisk } from '../api/fileCache';
 import { formatError, isTauriRuntime } from '../api/transport';
 import { xuyuAPI } from '../api/xuyu';
 import { formatBytes } from '../utils/format';
 import type {
   AccountArtifact,
+  ActiveDownload,
   ArtifactCard,
   ChatMessage,
   Conversation,
@@ -145,6 +146,7 @@ interface ChatState {
   loadingWorkspace: boolean;
   pendingUploads: PendingUpload[];
   pendingLocalRefs: PendingLocalRef[];
+  activeDownloads: Record<string, ActiveDownload>;
   referencedArtifactIds: string[];
 
   // Local PC mode
@@ -224,6 +226,8 @@ interface ChatState {
   clearPendingUploads: () => void;
   removePendingLocalRef: (id: string) => void;
   clearPendingLocalRefs: () => void;
+  downloadAndSaveFile: (fileId: string, filename: string, mime?: string) => Promise<void>;
+  downloadAndSaveWorkspaceFile: (convId: string, path: string, filename: string, mime?: string) => Promise<void>;
 
   sendMessage: (text: string) => Promise<boolean>;
   sendSideMessage: (text: string) => Promise<boolean>;
@@ -400,6 +404,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     loadingWorkspace: false,
     pendingUploads: [],
     pendingLocalRefs: [],
+    activeDownloads: {},
     referencedArtifactIds: [],
     draftExecutionMode: 'cloud',
     draftLocalCwd: '',
@@ -507,6 +512,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         workspaceFilesByConv: {},
         pendingUploads: [],
         pendingLocalRefs: [],
+        activeDownloads: {},
         referencedArtifactIds: [],
         draftQuote: '',
         mainView: 'chat',
@@ -640,10 +646,18 @@ export const useChatStore = create<ChatState>((set, get) => {
           ],
         }));
         try {
-          const uploaded = await xuyuAPI.uploadFile(ctx, file, convId);
+          const uploaded = await xuyuAPI.uploadFile(ctx, file, convId, (p) => {
+            set((s) => ({
+              pendingUploads: s.pendingUploads.map((u) =>
+                u.id === id
+                  ? { ...u, progress: p.progress, loadedBytes: p.loaded, speedBps: p.speedBps }
+                  : u,
+              ),
+            }));
+          });
           set((s) => ({
             pendingUploads: s.pendingUploads.map((u) =>
-              u.id === id ? { ...u, status: 'ready', file: uploaded } : u,
+              u.id === id ? { ...u, status: 'ready', file: uploaded, progress: 1 } : u,
             ),
           }));
         } catch (e) {
@@ -728,10 +742,18 @@ export const useChatStore = create<ChatState>((set, get) => {
                 u.id === imgId ? { ...u, previewUrl } : u,
               ),
             }));
-            const uploaded = await xuyuAPI.uploadFile(ctx, file, activeConvId);
+            const uploaded = await xuyuAPI.uploadFile(ctx, file, activeConvId, (p) => {
+              set((s) => ({
+                pendingUploads: s.pendingUploads.map((u) =>
+                  u.id === imgId
+                    ? { ...u, progress: p.progress, loadedBytes: p.loaded, speedBps: p.speedBps }
+                    : u,
+                ),
+              }));
+            });
             set((s) => ({
               pendingUploads: s.pendingUploads.map((u) =>
-                u.id === imgId ? { ...u, status: 'ready', file: uploaded } : u,
+                u.id === imgId ? { ...u, status: 'ready', file: uploaded, progress: 1 } : u,
               ),
             }));
           } catch {
@@ -776,10 +798,18 @@ export const useChatStore = create<ChatState>((set, get) => {
               ),
             }));
           }
-          const uploaded = await xuyuAPI.uploadFile(ctx, file, activeConvId);
+          const uploaded = await xuyuAPI.uploadFile(ctx, file, activeConvId, (p) => {
+            set((s) => ({
+              pendingUploads: s.pendingUploads.map((u) =>
+                u.id === id
+                  ? { ...u, progress: p.progress, loadedBytes: p.loaded, speedBps: p.speedBps }
+                  : u,
+              ),
+            }));
+          });
           set((s) => ({
             pendingUploads: s.pendingUploads.map((u) =>
-              u.id === id ? { ...u, status: 'ready', file: uploaded } : u,
+              u.id === id ? { ...u, status: 'ready', file: uploaded, progress: 1 } : u,
             ),
           }));
         } catch (e) {
@@ -817,6 +847,88 @@ export const useChatStore = create<ChatState>((set, get) => {
       })),
 
     clearPendingLocalRefs: () => set({ pendingLocalRefs: [] }),
+
+    downloadAndSaveFile: async (fileId, filename, mime) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      if (!ctx.token) return;
+      set((s) => ({
+        activeDownloads: {
+          ...s.activeDownloads,
+          [fileId]: { id: fileId, filename, loaded: 0, total: 0, progress: 0, speedBps: 0 },
+        },
+      }));
+      try {
+        const { bytes, contentType } = await xuyuAPI.downloadFileBytes(ctx, fileId, (p) => {
+          set((s) => ({
+            activeDownloads: {
+              ...s.activeDownloads,
+              [fileId]: {
+                id: fileId,
+                filename,
+                loaded: p.loaded,
+                total: p.total,
+                progress: p.progress,
+                speedBps: p.speedBps,
+              },
+            },
+          }));
+        });
+        const saved = await saveBytesToDisk(bytes, filename, mime || contentType);
+        if (saved) get().showToast(`已保存：${filename}`, 'success');
+      } catch (e) {
+        get().showToast(`下载「${filename}」失败：${formatError(e)}`, 'error');
+      } finally {
+        set((s) => {
+          const next = { ...s.activeDownloads };
+          delete next[fileId];
+          return { activeDownloads: next };
+        });
+      }
+    },
+
+    downloadAndSaveWorkspaceFile: async (convId, path, filename, mime) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      if (!ctx.token) return;
+      const dlId = `ws:${convId}:${path}`;
+      set((s) => ({
+        activeDownloads: {
+          ...s.activeDownloads,
+          [dlId]: { id: dlId, filename, loaded: 0, total: 0, progress: 0, speedBps: 0 },
+        },
+      }));
+      try {
+        const { bytes, contentType } = await xuyuAPI.downloadWorkspaceFileBytes(
+          ctx,
+          convId,
+          path,
+          (p) => {
+            set((s) => ({
+              activeDownloads: {
+                ...s.activeDownloads,
+                [dlId]: {
+                  id: dlId,
+                  filename,
+                  loaded: p.loaded,
+                  total: p.total,
+                  progress: p.progress,
+                  speedBps: p.speedBps,
+                },
+              },
+            }));
+          },
+        );
+        const saved = await saveBytesToDisk(bytes, filename, mime || contentType);
+        if (saved) get().showToast(`已保存：${filename}`, 'success');
+      } catch (e) {
+        get().showToast(`下载「${filename}」失败：${formatError(e)}`, 'error');
+      } finally {
+        set((s) => {
+          const next = { ...s.activeDownloads };
+          delete next[dlId];
+          return { activeDownloads: next };
+        });
+      }
+    },
 
     sendMessage: async (rawText) => {
       const settings = useSettingsStore.getState();

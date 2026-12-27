@@ -5,13 +5,13 @@ import {
   Copy,
   Download,
   File as FileIcon,
+  Loader2,
   Pencil,
   Send,
   Undo2,
   X,
 } from 'lucide-react';
-import { getAuthenticatedBlobUrl, saveBytesToDisk } from '../api/fileCache';
-import { xuyuAPI } from '../api/xuyu';
+import { getAuthenticatedBlobUrl } from '../api/fileCache';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import {
@@ -78,24 +78,21 @@ const AuthImage: React.FC<{ file: FileAttachment; className?: string; onClick?: 
 };
 
 const FileChip: React.FC<{ file: FileAttachment }> = ({ file }) => {
-  const baseURL = useSettingsStore((s) => s.baseURL);
-  const token = useSettingsStore((s) => s.token);
   const openPreview = useChatStore((s) => s.openPreview);
+  const downloadAndSaveFile = useChatStore((s) => s.downloadAndSaveFile);
+  const activeDl = useChatStore((s) => s.activeDownloads[file.id]);
+  const dlPct = activeDl ? Math.round(Math.min(1, Math.max(0, activeDl.progress)) * 100) : 0;
 
-  const handleSave = async (e: React.MouseEvent) => {
+  const handleSave = (e: React.MouseEvent) => {
     e.stopPropagation();
-    try {
-      const { bytes, contentType } = await xuyuAPI.downloadFileBytes({ baseURL, token }, file.id);
-      await saveBytesToDisk(bytes, file.name, contentType);
-    } catch {
-      // ignore
-    }
+    if (activeDl) return;
+    void downloadAndSaveFile(file.id, file.name, file.mime);
   };
 
   return (
     <div
       onClick={() => openPreview({ type: 'artifact-file', file })}
-      className="flex max-w-[260px] cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 transition-colors hover:bg-[var(--surface-subtle)]"
+      className="relative flex max-w-[260px] cursor-pointer items-center gap-2.5 overflow-hidden rounded-xl border px-3 py-2 transition-colors hover:bg-[var(--surface-subtle)]"
       style={{
         backgroundColor: 'var(--surface)',
         borderColor: 'var(--hairline)',
@@ -106,19 +103,35 @@ const FileChip: React.FC<{ file: FileAttachment }> = ({ file }) => {
         <div className="truncate text-[12.5px] font-medium" style={{ color: 'var(--ink)' }}>
           {displayFileTitle(file)}
         </div>
-        <div className="text-[11px]" style={{ color: 'var(--tertiary-ink)' }}>
-          {formatBytes(file.size)}
+        <div className="font-mono text-[11px]" style={{ color: 'var(--tertiary-ink)' }}>
+          {activeDl
+            ? dlPct > 0
+              ? `下载中 ${dlPct}%`
+              : '下载中…'
+            : formatBytes(file.size)}
         </div>
       </div>
       <button
         type="button"
         onClick={handleSave}
-        title="下载文件"
+        title={activeDl ? '正在下载…' : '下载文件'}
         className="flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-md hover:bg-[var(--sidebar-active)]"
         style={{ color: 'var(--secondary-ink)' }}
       >
-        <Download className="h-3.5 w-3.5" />
+        {activeDl ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Download className="h-3.5 w-3.5" />
+        )}
       </button>
+      {activeDl && (
+        <div className="absolute inset-x-0 bottom-0 h-[2px]" style={{ backgroundColor: 'var(--hairline)' }}>
+          <div
+            className="h-full transition-[width] duration-150"
+            style={{ width: `${Math.max(4, dlPct)}%`, backgroundColor: 'var(--accent)' }}
+          />
+        </div>
+      )}
     </div>
   );
 };

@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react';
 import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Download, Info, X } from 'lucide-react';
 import { isTauriRuntime } from './api/transport';
+import { formatBytes } from './utils/format';
 import { AuthScreen } from './components/AuthScreen';
 import { ChatView } from './components/ChatView';
 import { CloudBrowserPane } from './components/CloudBrowserPane';
@@ -46,6 +47,64 @@ const ToastBanner: React.FC = () => {
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
+    </div>
+  );
+};
+
+const TransferBanner: React.FC = () => {
+  const activeDownloads = useChatStore((s) => s.activeDownloads);
+  const list = Object.values(activeDownloads);
+  if (list.length === 0) return null;
+
+  return (
+    <div className="pointer-events-none fixed right-5 bottom-5 z-[95] flex w-[280px] flex-col gap-2">
+      {list.map((dl) => {
+        const pct = Math.round(Math.min(1, Math.max(0, dl.progress)) * 100);
+        const detail =
+          dl.total > 0
+            ? `${formatBytes(dl.loaded)} / ${formatBytes(dl.total)}`
+            : dl.loaded > 0
+              ? formatBytes(dl.loaded)
+              : '正在连接…';
+        const speed = dl.speedBps > 0 ? ` · ${formatBytes(dl.speedBps)}/s` : '';
+        return (
+          <div
+            key={dl.id}
+            className="pointer-events-auto animate-modal-in overflow-hidden rounded-xl border p-3"
+            style={{
+              backgroundColor: 'var(--surface)',
+              borderColor: 'var(--hairline)',
+              boxShadow: 'var(--shadow-lg)',
+            }}
+          >
+            <div className="flex items-center gap-2 text-[12px]">
+              <Download className="h-3.5 w-3.5 shrink-0 opacity-75" style={{ color: 'var(--ink)' }} />
+              <span className="min-w-0 flex-1 truncate font-medium" style={{ color: 'var(--ink)' }}>
+                {dl.filename}
+              </span>
+              <span className="shrink-0 font-mono text-[11px]" style={{ color: 'var(--secondary-ink)' }}>
+                {dl.total > 0 ? `${pct}%` : ''}
+              </span>
+            </div>
+            <div className="mt-1 font-mono text-[10.5px]" style={{ color: 'var(--tertiary-ink)' }}>
+              {detail}
+              {speed}
+            </div>
+            <div
+              className="mt-2 h-[3px] w-full overflow-hidden rounded-full"
+              style={{ backgroundColor: 'var(--surface-subtle)' }}
+            >
+              <div
+                className="h-full rounded-full transition-[width] duration-150"
+                style={{
+                  width: dl.total > 0 ? `${Math.max(3, pct)}%` : '35%',
+                  backgroundColor: 'var(--accent)',
+                }}
+              />
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 };
@@ -178,6 +237,7 @@ export const App: React.FC = () => {
     <div className="flex h-full w-full flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg)' }}>
       <TitleBar />
       <ToastBanner />
+      <TransferBanner />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
         {mainView === 'browser' ? <CloudBrowserPane /> : <ChatView />}

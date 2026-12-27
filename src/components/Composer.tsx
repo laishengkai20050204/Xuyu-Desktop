@@ -386,47 +386,68 @@ export const Composer: React.FC<ComposerProps> = ({
                 </button>
               </div>
             ))}
-            {pendingUploads.map((u) => (
-              <div
-                key={u.id}
-                title={u.status === 'failed' ? u.error || '上传失败' : u.filename}
-                className="flex items-center gap-2 rounded-lg border px-2 py-1 text-[12px]"
-                style={{
-                  backgroundColor: 'var(--surface-subtle)',
-                  borderColor: u.status === 'failed' ? 'var(--destructive)' : 'var(--hairline)',
-                }}
-              >
-                {u.isImage && u.previewUrl ? (
-                  <img src={u.previewUrl} alt="" className="h-6 w-6 rounded object-cover" />
-                ) : (
-                  <FileIcon className="h-3.5 w-3.5 opacity-60" />
-                )}
-                <div className="max-w-[140px]">
-                  <div className="truncate font-medium" style={{ color: 'var(--ink)' }}>
-                    {u.filename}
+            {pendingUploads.map((u) => {
+              const pct = Math.round(Math.min(1, Math.max(0, u.progress ?? 0)) * 100);
+              const speedLabel =
+                u.speedBps && u.speedBps > 0 ? ` · ${formatBytes(u.speedBps)}/s` : '';
+              return (
+                <div
+                  key={u.id}
+                  title={u.status === 'failed' ? u.error || '上传失败' : u.filename}
+                  className="relative flex items-center gap-2 overflow-hidden rounded-lg border px-2 py-1 text-[12px]"
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    borderColor: u.status === 'failed' ? 'var(--destructive)' : 'var(--hairline)',
+                  }}
+                >
+                  {u.isImage && u.previewUrl ? (
+                    <img src={u.previewUrl} alt="" className="h-6 w-6 rounded object-cover" />
+                  ) : (
+                    <FileIcon className="h-3.5 w-3.5 opacity-60" />
+                  )}
+                  <div className="max-w-[160px]">
+                    <div className="truncate font-medium" style={{ color: 'var(--ink)' }}>
+                      {u.filename}
+                    </div>
+                    <div className="font-mono text-[10px]" style={{ color: 'var(--tertiary-ink)' }}>
+                      {u.status === 'uploading'
+                        ? pct > 0
+                          ? `上传中 ${pct}%${speedLabel}`
+                          : '上传中…'
+                        : u.status === 'failed'
+                          ? u.error || '失败'
+                          : formatBytes(u.size)}
+                    </div>
                   </div>
-                  <div className="text-[10px]" style={{ color: 'var(--tertiary-ink)' }}>
-                    {u.status === 'uploading'
-                      ? '上传中…'
-                      : u.status === 'failed'
-                        ? u.error || '失败'
-                        : formatBytes(u.size)}
-                  </div>
+                  {u.status === 'uploading' ? (
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin opacity-60" />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => removePendingUpload(u.id)}
+                      className="rounded p-0.5 hover:bg-[var(--surface)]"
+                      style={{ color: 'var(--tertiary-ink)' }}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                  {u.status === 'uploading' && (
+                    <div
+                      className="absolute inset-x-0 bottom-0 h-[2px]"
+                      style={{ backgroundColor: 'var(--hairline)' }}
+                    >
+                      <div
+                        className="h-full transition-[width] duration-150"
+                        style={{
+                          width: `${Math.max(4, pct)}%`,
+                          backgroundColor: 'var(--accent)',
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
-                {u.status === 'uploading' ? (
-                  <Loader2 className="h-3 w-3 animate-spin opacity-60" />
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => removePendingUpload(u.id)}
-                    className="rounded p-0.5 hover:bg-[var(--surface)]"
-                    style={{ color: 'var(--tertiary-ink)' }}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
