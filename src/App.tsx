@@ -11,6 +11,7 @@ import { RightPanel } from './components/RightPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
+import { startLocalBridge, stopLocalBridge } from './services/localBridge';
 import { useChatStore } from './store/useChatStore';
 import { useSettingsStore } from './store/useSettingsStore';
 import { useUpdaterStore } from './store/useUpdaterStore';
@@ -73,6 +74,7 @@ function handleDeepLinks(urls: string[]): void {
 
 export const App: React.FC = () => {
   const token = useSettingsStore((s) => s.token);
+  const userToolsMode = useSettingsStore((s) => s.user?.tools_mode);
   const syncResolvedTheme = useSettingsStore((s) => s.syncResolvedTheme);
   const connect = useChatStore((s) => s.connect);
   const mainView = useChatStore((s) => s.mainView);
@@ -107,6 +109,17 @@ export const App: React.FC = () => {
       void connect();
     }
   }, [token, connect]);
+
+  // Run reverse long-poll bridge for Local PC Mode when authenticated with full permission
+  useEffect(() => {
+    if (isTauriRuntime() && token && userToolsMode === 'full') {
+      startLocalBridge();
+      return () => {
+        stopLocalBridge();
+      };
+    }
+    stopLocalBridge();
+  }, [token, userToolsMode]);
 
   // Register deep-link handler (xuyu://mcp-oauth)
   useEffect(() => {

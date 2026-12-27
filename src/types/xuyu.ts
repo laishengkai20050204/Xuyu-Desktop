@@ -12,6 +12,7 @@ export interface UserProfile {
 
 export type ThinkingEffort = 'low' | 'medium' | 'high';
 export type AppearanceMode = 'system' | 'light' | 'dark';
+export type ExecutionMode = 'cloud' | 'local';
 
 export interface ModelInfo {
   id: string;
@@ -289,6 +290,8 @@ export interface Conversation {
   running: boolean;
   pinned: boolean;
   project_id?: string | null;
+  execution_mode?: ExecutionMode;
+  local_cwd?: string;
   preview: string;
   messages?: ChatMessage[];
   loaded?: boolean;

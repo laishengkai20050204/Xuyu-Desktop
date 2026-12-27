@@ -1,3 +1,5 @@
+mod local_tools;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -9,6 +11,10 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            local_tools::get_local_env,
+            local_tools::run_local_tool
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Xuyu Desktop");
 }

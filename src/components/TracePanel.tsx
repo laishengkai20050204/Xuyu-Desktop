@@ -16,6 +16,28 @@ interface TracePanelProps {
   defaultOpen?: boolean;
 }
 
+const STEP_LABELS: Record<string, string> = {
+  local_exec: '本机终端',
+  local_read: '本机读文件',
+  local_write: '本机写文件',
+  local_edit: '本机改文件',
+  local_list: '本机列目录',
+  local_search: '本机搜索',
+  local_open: '本机打开',
+  mcp__xuyu__local_exec: '本机终端',
+  mcp__xuyu__local_read: '本机读文件',
+  mcp__xuyu__local_write: '本机写文件',
+  mcp__xuyu__local_edit: '本机改文件',
+  mcp__xuyu__local_list: '本机列目录',
+  mcp__xuyu__local_search: '本机搜索',
+  mcp__xuyu__local_open: '本机打开',
+};
+
+function displayStepName(name?: string | null): string {
+  if (!name) return '工具';
+  return STEP_LABELS[name.toLowerCase()] || name;
+}
+
 export const TracePanel: React.FC<TracePanelProps> = ({
   items,
   active = false,
@@ -146,7 +168,7 @@ export const TracePanel: React.FC<TracePanelProps> = ({
                     <Terminal className="h-3.5 w-3.5 shrink-0 opacity-60" />
                   )}
                   <span className="font-mono-code font-medium" style={{ color: 'var(--ink)' }}>
-                    {item.name || '工具'}
+                    {displayStepName(item.name)}
                   </span>
                   {item.detail && (
                     <span

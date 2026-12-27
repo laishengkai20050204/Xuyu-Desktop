@@ -4,6 +4,7 @@ import {
   ArrowUpCircle,
   Copy,
   Globe,
+  Laptop,
   Minus,
   Moon,
   PanelLeft,
@@ -35,6 +36,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({ minimal = false }) => {
   const openCloudBrowser = useChatStore((s) => s.openCloudBrowser);
   const closeCloudBrowser = useChatStore((s) => s.closeCloudBrowser);
   const openSettings = useChatStore((s) => s.openSettings);
+  const localBridgeConnected = useChatStore((s) => s.localBridgeConnected);
+  const activeLocalToolsCount = useChatStore((s) => s.activeLocalToolsCount);
+  const draftExecutionMode = useChatStore((s) => s.draftExecutionMode);
+  const draftLocalCwd = useChatStore((s) => s.draftLocalCwd);
 
   const user = useSettingsStore((s) => s.user);
   const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
@@ -49,6 +54,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({ minimal = false }) => {
 
   const activeConv = conversations.find((c) => c.id === activeConvId);
   const title = minimal ? '絮语' : mainView === 'browser' ? '云浏览器' : activeConv?.title || '新对话';
+  const isLocalConv = activeConv ? activeConv.execution_mode === 'local' : draftExecutionMode === 'local';
+  const localCwdLabel = (() => {
+    const raw = (activeConv ? activeConv.local_cwd : draftLocalCwd) || '';
+    const trimmed = raw.replace(/[\\/]+$/, '');
+    if (!trimmed) return '';
+    const parts = trimmed.split(/[\\/]/);
+    return parts[parts.length - 1] || trimmed;
+  })();
 
   useEffect(() => {
     if (!inTauri) return;
@@ -116,6 +129,30 @@ export const TitleBar: React.FC<TitleBarProps> = ({ minimal = false }) => {
           <span data-tauri-drag-region className="max-w-[320px] truncate">
             {title}
           </span>
+          {!minimal && mainView !== 'browser' && isLocalConv && user?.tools_mode === 'full' && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium"
+              style={{
+                borderColor: 'var(--hairline)',
+                backgroundColor: 'var(--surface-subtle)',
+                color: 'var(--secondary-ink)',
+              }}
+              title={
+                localBridgeConnected
+                  ? `本地电脑模式已连接${activeLocalToolsCount > 0 ? `（${activeLocalToolsCount} 个本机工具执行中）` : ''}`
+                  : '本地电脑模式（未连接）'
+              }
+            >
+              <Laptop className="h-3 w-3" />
+              <span>{localCwdLabel ? `本地 · ${localCwdLabel}` : '本地'}</span>
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${activeLocalToolsCount > 0 ? 'animate-pulse' : ''}`}
+                style={{
+                  backgroundColor: localBridgeConnected ? 'var(--success)' : 'var(--tertiary-ink)',
+                }}
+              />
+            </span>
+          )}
           {!minimal && activeConv?.running && (
             <span
               className="inline-block h-1.5 w-1.5 rounded-full animate-pulse"

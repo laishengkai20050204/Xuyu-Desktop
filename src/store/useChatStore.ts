@@ -12,6 +12,7 @@ import type {
   ArtifactCard,
   ChatMessage,
   Conversation,
+  ExecutionMode,
   FileAttachment,
   JSONValue,
   MainView,
@@ -40,6 +41,27 @@ export interface ToastMessage {
 
 const activePolls = new Map<string, ActivePoll>();
 let toastTimer: number | null = null;
+const RECENT_LOCAL_DIRS_KEY = 'xuyu_recent_local_dirs';
+
+function loadRecentLocalDirs(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_LOCAL_DIRS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 6);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentLocalDirs(dirs: string[]): void {
+  try {
+    localStorage.setItem(RECENT_LOCAL_DIRS_KEY, JSON.stringify(dirs.slice(0, 6)));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 async function maybeNotifyFinished(title: string, body: string): Promise<void> {
   if (typeof document === 'undefined' || !document.hidden) return;
@@ -100,6 +122,22 @@ interface ChatState {
   loadingWorkspace: boolean;
   pendingUploads: PendingUpload[];
   referencedArtifactIds: string[];
+
+  // Local PC mode
+  draftExecutionMode: ExecutionMode;
+  draftLocalCwd: string;
+  recentLocalDirs: string[];
+  localBridgeConnected: boolean;
+  localHomeDir: string;
+  activeLocalToolsCount: number;
+  setDraftExecutionMode: (mode: ExecutionMode) => void;
+  setDraftLocalCwd: (dir: string) => void;
+  setLocalBridgeMeta: (meta: {
+    localBridgeConnected?: boolean;
+    localHomeDir?: string;
+    activeLocalToolsCount?: number;
+  }) => void;
+  incActiveLocalTools: (delta: number) => void;
 
   // Draft quote from SideChat
   draftQuote: string;
@@ -335,6 +373,25 @@ export const useChatStore = create<ChatState>((set, get) => {
     loadingWorkspace: false,
     pendingUploads: [],
     referencedArtifactIds: [],
+    draftExecutionMode: 'cloud',
+    draftLocalCwd: '',
+    recentLocalDirs: loadRecentLocalDirs(),
+    localBridgeConnected: false,
+    localHomeDir: '',
+    activeLocalToolsCount: 0,
+    setDraftExecutionMode: (draftExecutionMode) => set({ draftExecutionMode }),
+    setDraftLocalCwd: (rawDir) => {
+      const clean = rawDir.trim();
+      set((s) => {
+        if (!clean) return { draftLocalCwd: '' };
+        const next = [clean, ...s.recentLocalDirs.filter((d) => d !== clean)].slice(0, 6);
+        saveRecentLocalDirs(next);
+        return { draftLocalCwd: clean, recentLocalDirs: next };
+      });
+    },
+    setLocalBridgeMeta: (meta) => set((s) => ({ ...s, ...meta })),
+    incActiveLocalTools: (delta) =>
+      set((s) => ({ activeLocalToolsCount: Math.max(0, s.activeLocalToolsCount + delta) })),
     draftQuote: '',
     setDraftQuote: (draftQuote) => set({ draftQuote }),
 
@@ -632,6 +689,12 @@ export const useChatStore = create<ChatState>((set, get) => {
       };
 
       const projectId = isNew ? get().selectedProjectId : null;
+      const canLocal = settings.user?.tools_mode === 'full';
+      const executionMode: ExecutionMode =
+        isNew && canLocal ? get().draftExecutionMode : (get().conversations.find((c) => c.id === convId)?.execution_mode || 'cloud');
+      const localCwd = executionMode === 'local'
+        ? (isNew ? get().draftLocalCwd : get().conversations.find((c) => c.id === convId)?.local_cwd || '')
+        : '';
       get().clearPendingUploads();
       set((s) => ({
         activeConvId: convId,
@@ -655,6 +718,8 @@ export const useChatStore = create<ChatState>((set, get) => {
                 running: true,
                 pinned: false,
                 project_id: projectId,
+                execution_mode: executionMode,
+                local_cwd: localCwd,
                 preview: finalText.slice(0, 60),
                 loaded: true,
               },
@@ -669,6 +734,8 @@ export const useChatStore = create<ChatState>((set, get) => {
           attachments: readyFiles.map((f) => f.id),
           referencedArtifactIds: refIds,
           projectId,
+          executionMode: isNew ? executionMode : undefined,
+          localCwd: isNew ? localCwd : undefined,
         });
         set((s) => {
           const list = s.messagesByConv[convId] || [];

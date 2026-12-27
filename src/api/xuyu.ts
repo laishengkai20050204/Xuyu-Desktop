@@ -6,6 +6,7 @@ import type {
   ChatMessage,
   Conversation,
   ConversationSearchResult,
+  ExecutionMode,
   FileAttachment,
   JSONValue,
   MCPImportResult,
@@ -97,6 +98,8 @@ function normalizeConv(d: Partial<Conversation> & { id: string }): Conversation 
     running: Boolean(d.running),
     pinned: Boolean(d.pinned),
     project_id: d.project_id ? d.project_id : null,
+    execution_mode: d.execution_mode === 'local' ? 'local' : 'cloud',
+    local_cwd: d.local_cwd ?? '',
     preview: d.preview ?? '',
     messages: d.messages,
     loaded: d.loaded,
@@ -214,6 +217,8 @@ export const xuyuAPI = {
       ephemeral?: boolean;
       parentConvId?: string | null;
       projectId?: string | null;
+      executionMode?: ExecutionMode;
+      localCwd?: string;
     },
   ): Promise<{ conversation: Conversation; user_message: ChatMessage; assistant_message: ChatMessage }> {
     const res = await jsonRequest<{
@@ -231,6 +236,8 @@ export const xuyuAPI = {
       ephemeral: params.ephemeral ? true : undefined,
       parent_conv_id: params.ephemeral && params.parentConvId ? params.parentConvId : undefined,
       project_id: params.projectId || undefined,
+      execution_mode: params.executionMode === 'local' ? 'local' : undefined,
+      local_cwd: params.executionMode === 'local' && params.localCwd ? params.localCwd : undefined,
     });
     return {
       conversation: normalizeConv(res.conversation),
@@ -1076,5 +1083,78 @@ export const xuyuAPI = {
     if (!res.ok) throw await parseErrorResponse(res);
     const dto = (await res.json()) as { text?: string };
     return (dto.text || '').trim();
+  },
+
+  // ==================== Local PC Bridge ====================
+  async localBridgeStatus(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+  ): Promise<{
+    online: boolean;
+    bridge_id: string;
+    device_name: string;
+    os: string;
+    home_dir: string;
+    last_seen: number;
+  }> {
+    return jsonRequest('GET', '/local-bridge/status', ctx);
+  },
+
+  async localBridgeRegister(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    payload: { bridge_id?: string; device_name: string; os: string; home_dir: string },
+  ): Promise<{
+    bridge_id: string;
+    device_name: string;
+    os: string;
+    home_dir: string;
+    online: boolean;
+  }> {
+    return jsonRequest('POST', '/local-bridge/register', ctx, payload);
+  },
+
+  async localBridgePoll(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    bridgeId: string,
+    waitSec = 25,
+  ): Promise<{
+    notFound?: boolean;
+    calls?: Array<{
+      call_id: string;
+      tool: string;
+      args?: Record<string, unknown>;
+      default_cwd?: string;
+    }>;
+  }> {
+    const url = buildApiUrl(
+      ctx.baseURL,
+      `/local-bridge/poll?bridge_id=${encodeURIComponent(bridgeId)}&wait=${waitSec}`,
+    );
+    const res = await httpFetch(url, {
+      method: 'GET',
+      headers: authHeaders(ctx),
+      cache: 'no-store',
+    });
+    if (res.status === 404) {
+      return { notFound: true };
+    }
+    if (!res.ok) {
+      throw await parseErrorResponse(res);
+    }
+    const dto = (await res.json()) as {
+      calls?: Array<{
+        call_id: string;
+        tool: string;
+        args?: Record<string, unknown>;
+        default_cwd?: string;
+      }>;
+    };
+    return { calls: dto.calls || [] };
+  },
+
+  async localBridgeResult(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    payload: { bridge_id: string; call_id: string; ok: boolean; output: string },
+  ): Promise<{ ok: boolean }> {
+    return jsonRequest('POST', '/local-bridge/result', ctx, payload);
   },
 };

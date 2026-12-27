@@ -4,6 +4,7 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  Laptop,
   Layers,
   Pencil,
   Pin,
@@ -220,6 +221,14 @@ export const Sidebar: React.FC = () => {
                           className="h-1.5 w-1.5 shrink-0 rounded-full animate-pulse"
                           style={{ backgroundColor: 'var(--accent)' }}
                         />
+                      )}
+                      {conv.execution_mode === 'local' && (
+                        <span
+                          className="shrink-0 opacity-60"
+                          title={conv.local_cwd ? `本地电脑 · ${conv.local_cwd}` : '本地电脑模式'}
+                        >
+                          <Laptop className="h-3 w-3" />
+                        </span>
                       )}
                       {editing ? (
                         <div className="flex flex-1 items-center gap-1" onClick={(e) => e.stopPropagation()}>

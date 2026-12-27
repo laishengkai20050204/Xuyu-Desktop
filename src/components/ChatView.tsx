@@ -1,10 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, Loader2, X } from 'lucide-react';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { AlertCircle, ArrowDown, ChevronDown, Cloud, FolderOpen, Laptop, Loader2, X } from 'lucide-react';
+import { isTauriRuntime } from '../api/transport';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { Composer } from './Composer';
 import { Mascot } from './Mascot';
 import { MessageBubble } from './MessageBubble';
+
+function dirBaseName(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || p;
+}
 
 export const ChatView: React.FC = () => {
   const activeConvId = useChatStore((s) => s.activeConvId);
@@ -16,9 +24,47 @@ export const ChatView: React.FC = () => {
   const setJumpToMessageId = useChatStore((s) => s.setJumpToMessageId);
   const model = useSettingsStore((s) => s.model);
   const models = useSettingsStore((s) => s.models);
+  const user = useSettingsStore((s) => s.user);
+  const draftExecutionMode = useChatStore((s) => s.draftExecutionMode);
+  const setDraftExecutionMode = useChatStore((s) => s.setDraftExecutionMode);
+  const draftLocalCwd = useChatStore((s) => s.draftLocalCwd);
+  const setDraftLocalCwd = useChatStore((s) => s.setDraftLocalCwd);
+  const recentLocalDirs = useChatStore((s) => s.recentLocalDirs);
+  const localBridgeConnected = useChatStore((s) => s.localBridgeConnected);
+  const localHomeDir = useChatStore((s) => s.localHomeDir);
 
   const [recalledDraft, setRecalledDraft] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [dirMenuOpen, setDirMenuOpen] = useState(false);
+  const dirMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (dirMenuRef.current && !dirMenuRef.current.contains(e.target as Node)) {
+        setDirMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onClick);
+    return () => window.removeEventListener('mousedown', onClick);
+  }, []);
+
+  const handlePickLocalDir = async () => {
+    setDirMenuOpen(false);
+    if (!isTauriRuntime()) return;
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: '选择本地默认工作目录（可选）',
+        defaultPath: draftLocalCwd || localHomeDir || undefined,
+      });
+      if (typeof picked === 'string' && picked.trim()) {
+        setDraftLocalCwd(picked.trim());
+      }
+    } catch {
+      // cancelled or unsupported
+    }
+  };
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -119,6 +165,145 @@ export const ChatView: React.FC = () => {
                 }}
               >
                 当前引擎：{activeModelName}
+              </div>
+            )}
+
+            {/* Pre-conversation Cloud / Local Mode Switcher */}
+            {!activeConvId && user?.tools_mode === 'full' && (
+              <div className="mt-5 flex flex-col items-center gap-2.5">
+                <div
+                  className="inline-flex items-center rounded-full border p-1"
+                  style={{
+                    borderColor: 'var(--hairline)',
+                    backgroundColor: 'var(--surface-subtle)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setDraftExecutionMode('cloud')}
+                    className="flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium transition-all"
+                    style={{
+                      backgroundColor: draftExecutionMode === 'cloud' ? 'var(--surface)' : 'transparent',
+                      color: draftExecutionMode === 'cloud' ? 'var(--ink)' : 'var(--secondary-ink)',
+                      boxShadow: draftExecutionMode === 'cloud' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+                    }}
+                  >
+                    <Cloud className="h-3.5 w-3.5" />
+                    <span>云端工作</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraftExecutionMode('local')}
+                    className="flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium transition-all"
+                    style={{
+                      backgroundColor: draftExecutionMode === 'local' ? 'var(--surface)' : 'transparent',
+                      color: draftExecutionMode === 'local' ? 'var(--ink)' : 'var(--secondary-ink)',
+                      boxShadow: draftExecutionMode === 'local' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+                    }}
+                    title={localBridgeConnected ? '本机已在线，将直接在当前 Windows 电脑执行' : '正在连接本机桥接服务…'}
+                  >
+                    <Laptop className="h-3.5 w-3.5" />
+                    <span>本地电脑</span>
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{
+                        backgroundColor: localBridgeConnected ? 'var(--success)' : 'var(--tertiary-ink)',
+                      }}
+                    />
+                  </button>
+                </div>
+
+                {draftExecutionMode === 'local' && (
+                  <div className="relative flex items-center gap-1.5" ref={dirMenuRef}>
+                    <button
+                      type="button"
+                      onClick={() => void handlePickLocalDir()}
+                      className="flex h-7.5 items-center gap-1.5 rounded-full border px-3 text-[12px] transition-colors hover:bg-[var(--surface-subtle)]"
+                      style={{
+                        borderColor: 'var(--hairline)',
+                        backgroundColor: 'var(--surface)',
+                        color: draftLocalCwd ? 'var(--ink)' : 'var(--secondary-ink)',
+                      }}
+                      title={draftLocalCwd || localHomeDir || '默认使用用户主目录'}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                      <span className="max-w-[220px] truncate">
+                        {draftLocalCwd ? dirBaseName(draftLocalCwd) : '默认主目录（可选）'}
+                      </span>
+                    </button>
+
+                    {recentLocalDirs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setDirMenuOpen((v) => !v)}
+                        title="最近使用的目录"
+                        className="flex h-7.5 w-7.5 items-center justify-center rounded-full border transition-colors hover:bg-[var(--surface-subtle)]"
+                        style={{
+                          borderColor: 'var(--hairline)',
+                          backgroundColor: 'var(--surface)',
+                          color: 'var(--secondary-ink)',
+                        }}
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
+                    {draftLocalCwd && (
+                      <button
+                        type="button"
+                        onClick={() => setDraftLocalCwd('')}
+                        title="清除目录（回到默认主目录）"
+                        className="flex h-7.5 w-7.5 items-center justify-center rounded-full border transition-colors hover:bg-[var(--surface-subtle)]"
+                        style={{
+                          borderColor: 'var(--hairline)',
+                          backgroundColor: 'var(--surface)',
+                          color: 'var(--tertiary-ink)',
+                        }}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
+                    {dirMenuOpen && recentLocalDirs.length > 0 && (
+                      <div
+                        className="animate-modal-in absolute top-9 left-1/2 z-40 w-[280px] -translate-x-1/2 rounded-xl border p-1.5 text-left"
+                        style={{
+                          backgroundColor: 'var(--surface)',
+                          borderColor: 'var(--hairline)',
+                          boxShadow: 'var(--shadow-lg)',
+                        }}
+                      >
+                        <div className="px-2 py-1 text-[10.5px] font-medium" style={{ color: 'var(--tertiary-ink)' }}>
+                          最近目录
+                        </div>
+                        {recentLocalDirs.map((dir) => (
+                          <button
+                            key={dir}
+                            type="button"
+                            onClick={() => {
+                              setDraftLocalCwd(dir);
+                              setDirMenuOpen(false);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] hover:bg-[var(--surface-subtle)]"
+                            style={{ color: 'var(--ink)' }}
+                            title={dir}
+                          >
+                            <FolderOpen className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                            <span className="truncate">{dir}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {draftExecutionMode === 'local' && (
+                  <p className="text-[11.5px]" style={{ color: 'var(--tertiary-ink)' }}>
+                    {localBridgeConnected
+                      ? '本机已连接 · AI 将直接在你的电脑上执行命令与读写文件'
+                      : '本机连接中… 请确认网络正常并已登录完整权限账号'}
+                  </p>
+                )}
               </div>
             )}
           </div>
