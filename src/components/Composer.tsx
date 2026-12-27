@@ -4,16 +4,20 @@ import {
   Brain,
   ChevronDown,
   File as FileIcon,
+  Layers,
   Loader2,
+  Mic,
   Paperclip,
   Sparkles,
   Square,
   X,
   Zap,
 } from 'lucide-react';
+import { xuyuAPI } from '../api/xuyu';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import type { ThinkingEffort } from '../types/xuyu';
+import { startAudioRecording, type AudioRecorderSession } from '../utils/audioRecorder';
 import { formatBytes } from '../utils/format';
 
 interface ComposerProps {
@@ -38,6 +42,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const setModel = useSettingsStore((s) => s.setModel);
   const effort = useSettingsStore((s) => s.effort);
   const setEffort = useSettingsStore((s) => s.setEffort);
+  const getAPICtx = useSettingsStore((s) => s.getAPICtx);
 
   const pendingUploads = useChatStore((s) => s.pendingUploads);
   const addPendingFiles = useChatStore((s) => s.addPendingFiles);
@@ -46,15 +51,29 @@ export const Composer: React.FC<ComposerProps> = ({
   const stopActiveRun = useChatStore((s) => s.stopActiveRun);
   const draftQuote = useChatStore((s) => s.draftQuote);
   const setDraftQuote = useChatStore((s) => s.setDraftQuote);
+  const accountArtifacts = useChatStore((s) => s.accountArtifacts);
+  const referencedArtifactIds = useChatStore((s) => s.referencedArtifactIds);
+  const toggleReferencedArtifact = useChatStore((s) => s.toggleReferencedArtifact);
+  const removeReferencedArtifact = useChatStore((s) => s.removeReferencedArtifact);
+  const showToast = useChatStore((s) => s.showToast);
 
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
+  const [artifactOpen, setArtifactOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
+
+  // Voice recording state
+  const [recording, setRecording] = useState(false);
+  const [recSec, setRecSec] = useState(0);
+  const [transcribing, setTranscribing] = useState(false);
+  const recorderRef = useRef<AudioRecorderSession | null>(null);
+  const recTimerRef = useRef<number | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const artMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (externalDraft) {
@@ -76,9 +95,19 @@ export const Composer: React.FC<ComposerProps> = ({
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setModelOpen(false);
       }
+      if (artMenuRef.current && !artMenuRef.current.contains(e.target as Node)) {
+        setArtifactOpen(false);
+      }
     };
     window.addEventListener('mousedown', onClick);
     return () => window.removeEventListener('mousedown', onClick);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (recTimerRef.current) window.clearInterval(recTimerRef.current);
+      recorderRef.current?.cancel();
+    };
   }, []);
 
   const groupedModels = useMemo(() => {
@@ -96,9 +125,18 @@ export const Composer: React.FC<ComposerProps> = ({
     return models.find((m) => m.id === model)?.label || model || '选择模型';
   }, [models, model]);
 
+  const referencedArtifacts = useMemo(
+    () => accountArtifacts.filter((a) => referencedArtifactIds.includes(a.id)),
+    [accountArtifacts, referencedArtifactIds],
+  );
+
   const hasUploading = pendingUploads.some((u) => u.status === 'uploading');
   const hasReadyFiles = pendingUploads.some((u) => u.status === 'ready');
-  const canSend = !sending && !hasUploading && (text.trim().length > 0 || hasReadyFiles || draftQuote.trim().length > 0);
+  const canSend =
+    !sending &&
+    !hasUploading &&
+    !recording &&
+    (text.trim().length > 0 || hasReadyFiles || draftQuote.trim().length > 0);
 
   const handleSend = async () => {
     if (!canSend) return;
@@ -114,6 +152,58 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
+  const handleToggleRecord = async () => {
+    if (transcribing) return;
+    if (recording) {
+      const session = recorderRef.current;
+      recorderRef.current = null;
+      if (recTimerRef.current) {
+        window.clearInterval(recTimerRef.current);
+        recTimerRef.current = null;
+      }
+      setRecording(false);
+      setRecSec(0);
+      if (!session) return;
+      setTranscribing(true);
+      try {
+        const wav = await session.stop();
+        const recognized = await xuyuAPI.transcribeAudio(getAPICtx(), wav, 'audio/wav', text.slice(-120));
+        if (recognized) {
+          setText((prev) => (prev ? `${prev} ${recognized}` : recognized));
+          textareaRef.current?.focus();
+        } else {
+          showToast('未识别到有效语音内容', 'info');
+        }
+      } catch (e) {
+        showToast((e as Error).message, 'error');
+      } finally {
+        setTranscribing(false);
+      }
+      return;
+    }
+
+    try {
+      const session = await startAudioRecording();
+      recorderRef.current = session;
+      setRecSec(0);
+      setRecording(true);
+      recTimerRef.current = window.setInterval(() => setRecSec((s) => s + 1), 1000);
+    } catch (e) {
+      showToast(`无法开启麦克风：${(e as Error).message}`, 'error');
+    }
+  };
+
+  const handleCancelRecord = () => {
+    if (recTimerRef.current) {
+      window.clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    recorderRef.current?.cancel();
+    recorderRef.current = null;
+    setRecording(false);
+    setRecSec(0);
+  };
+
   const handlePaste = (e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
     if (!items) return;
@@ -125,9 +215,7 @@ export const Composer: React.FC<ComposerProps> = ({
         if (f) files.push(f);
       }
     }
-    if (files.length > 0) {
-      void addPendingFiles(files);
-    }
+    if (files.length > 0) void addPendingFiles(files);
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -147,7 +235,6 @@ export const Composer: React.FC<ComposerProps> = ({
       onDragLeave={() => setDragging(false)}
       onDrop={handleDrop}
     >
-      {/* Drag overlay */}
       {dragging && (
         <div
           className="pointer-events-none absolute inset-x-5 inset-y-2 z-20 flex items-center justify-center rounded-2xl border-2 border-dashed text-[13.5px] font-medium"
@@ -161,7 +248,6 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
       )}
 
-      {/* Quote Banner */}
       {draftQuote && (
         <div
           className="mb-2 flex items-start gap-2 rounded-xl border px-3 py-2 text-[12px]"
@@ -182,14 +268,34 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
       )}
 
-      {/* Composer Card */}
       <div
         className="glass-card rounded-2xl transition-colors focus-within:border-[var(--border-focus)]"
         style={{ backgroundColor: 'var(--surface)' }}
       >
-        {/* Pending Uploads */}
-        {pendingUploads.length > 0 && (
+        {/* Referenced Artifacts + Pending Uploads */}
+        {(pendingUploads.length > 0 || referencedArtifacts.length > 0) && (
           <div className="flex flex-wrap gap-2 px-3.5 pt-3">
+            {referencedArtifacts.map((art) => (
+              <div
+                key={art.id}
+                className="flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px]"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  borderColor: 'var(--hairline)',
+                  color: 'var(--ink)',
+                }}
+              >
+                <Layers className="h-3 w-3 opacity-75" />
+                <span className="max-w-[140px] truncate font-medium">{art.title}</span>
+                <button
+                  type="button"
+                  onClick={() => removeReferencedArtifact(art.id)}
+                  className="opacity-60 hover:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
             {pendingUploads.map((u) => (
               <div
                 key={u.id}
@@ -233,27 +339,58 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
         )}
 
-        {/* Textarea */}
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onPaste={handlePaste}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void handleSend();
+        {/* Recording Indicator Bar OR Textarea */}
+        {recording ? (
+          <div className="flex h-[54px] items-center justify-between px-4">
+            <div className="flex items-center gap-2.5 text-[13px]" style={{ color: 'var(--ink)' }}>
+              <span className="h-2.5 w-2.5 rounded-full animate-pulse" style={{ backgroundColor: 'var(--destructive)' }} />
+              <span>正在录音… {recSec}s</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCancelRecord}
+                className="rounded-lg border px-2.5 py-1 text-[12px]"
+                style={{ borderColor: 'var(--hairline)', color: 'var(--secondary-ink)' }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleToggleRecord()}
+                className="rounded-lg px-3 py-1 text-[12px] font-medium"
+                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
+              >
+                完成并转写
+              </button>
+            </div>
+          </div>
+        ) : (
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onPaste={handlePaste}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+            placeholder={
+              transcribing
+                ? '正在识别语音…'
+                : '给絮语发消息…（Enter 发送，Shift+Enter 换行，支持粘贴图片与拖拽文件）'
             }
-          }}
-          placeholder="给絮语发消息…（Enter 发送，Shift+Enter 换行，支持粘贴图片与拖拽文件）"
-          className="max-h-[220px] min-h-[46px] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14.5px] leading-[1.6] outline-none placeholder:text-[var(--tertiary-ink)]"
-          style={{ color: 'var(--ink)' }}
-        />
+            className="max-h-[220px] min-h-[46px] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14.5px] leading-[1.6] outline-none placeholder:text-[var(--tertiary-ink)]"
+            style={{ color: 'var(--ink)' }}
+          />
+        )}
 
         {/* Bottom Toolbar */}
         <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-0.5">
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-1">
             <input
               ref={fileInputRef}
               type="file"
@@ -274,6 +411,73 @@ export const Composer: React.FC<ComposerProps> = ({
             >
               <Paperclip className="h-4 w-4" />
             </button>
+
+            <button
+              type="button"
+              disabled={transcribing}
+              onClick={() => void handleToggleRecord()}
+              title={recording ? '停止录音并转写' : '语音输入'}
+              className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+              style={{ color: recording ? 'var(--destructive)' : 'var(--secondary-ink)' }}
+            >
+              {transcribing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Mic className="h-4 w-4" />
+              )}
+            </button>
+
+            {/* Referenced Account Artifacts Picker */}
+            {accountArtifacts.length > 0 && (
+              <div className="relative" ref={artMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setArtifactOpen((v) => !v)}
+                  title="引用常驻工件"
+                  className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--surface-subtle)]"
+                  style={{
+                    color: referencedArtifactIds.length > 0 ? 'var(--ink)' : 'var(--secondary-ink)',
+                    backgroundColor: referencedArtifactIds.length > 0 ? 'var(--surface-subtle)' : undefined,
+                  }}
+                >
+                  <Layers className="h-4 w-4" />
+                </button>
+                {artifactOpen && (
+                  <div
+                    className="animate-modal-in absolute bottom-9 left-0 z-50 max-h-[260px] w-[240px] overflow-y-auto rounded-xl border p-1.5"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      borderColor: 'var(--hairline)',
+                      boxShadow: 'var(--shadow-lg)',
+                    }}
+                  >
+                    <div className="px-2.5 py-1 text-[10.5px] font-medium" style={{ color: 'var(--tertiary-ink)' }}>
+                      引用常驻工件
+                    </div>
+                    {accountArtifacts.map((art) => {
+                      const active = referencedArtifactIds.includes(art.id);
+                      return (
+                        <button
+                          key={art.id}
+                          type="button"
+                          onClick={() => toggleReferencedArtifact(art.id)}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] hover:bg-[var(--surface-subtle)]"
+                          style={{
+                            backgroundColor: active ? 'var(--sidebar-active)' : undefined,
+                            color: 'var(--ink)',
+                          }}
+                        >
+                          <span className="truncate">{art.title}</span>
+                          {active && (
+                            <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: 'var(--accent)' }} />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Model Picker */}
             <div className="relative" ref={menuRef}>

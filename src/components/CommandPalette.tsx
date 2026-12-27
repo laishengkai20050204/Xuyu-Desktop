@@ -1,12 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BarChart3,
+  Bell,
+  BookOpen,
+  Brain,
+  Clock,
+  FolderOpen,
+  Globe,
   Loader2,
   MessageSquare,
   Moon,
+  Plug,
   Plus,
   Search,
   Settings,
   Sun,
+  Users,
 } from 'lucide-react';
 import { xuyuAPI } from '../api/xuyu';
 import { useChatStore } from '../store/useChatStore';
@@ -20,6 +29,8 @@ export const CommandPalette: React.FC = () => {
   const selectConversation = useChatStore((s) => s.selectConversation);
   const startNewConversation = useChatStore((s) => s.startNewConversation);
   const openSettings = useChatStore((s) => s.openSettings);
+  const openProjects = useChatStore((s) => s.openProjects);
+  const setRightPanelTab = useChatStore((s) => s.setRightPanelTab);
 
   const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
   const setAppearance = useSettingsStore((s) => s.setAppearance);
@@ -59,18 +70,21 @@ export const CommandPalette: React.FC = () => {
 
   if (!open) return null;
 
-  const localMatches = query.trim()
-    ? []
-    : conversations.slice(0, 8);
+  const localMatches = query.trim() ? [] : conversations.slice(0, 6);
+
+  const closeAnd = (fn: () => void) => {
+    fn();
+    setOpen(false);
+  };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4"
       style={{ backgroundColor: 'var(--overlay)' }}
       onClick={() => setOpen(false)}
     >
       <div
-        className="animate-modal-in w-full max-w-[540px] overflow-hidden rounded-2xl border"
+        className="animate-modal-in w-full max-w-[560px] overflow-hidden rounded-2xl border"
         style={{
           backgroundColor: 'var(--surface)',
           borderColor: 'var(--hairline)',
@@ -78,7 +92,6 @@ export const CommandPalette: React.FC = () => {
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Input */}
         <div
           className="flex h-12 items-center gap-2.5 border-b px-4"
           style={{ borderColor: 'var(--hairline)' }}
@@ -107,38 +120,28 @@ export const CommandPalette: React.FC = () => {
           </kbd>
         </div>
 
-        {/* Results */}
-        <div className="max-h-[380px] overflow-y-auto p-2">
+        <div className="max-h-[420px] overflow-y-auto p-2">
           {!query.trim() && (
             <div className="mb-2">
               <div className="px-2.5 py-1 text-[10.5px] font-medium" style={{ color: 'var(--tertiary-ink)' }}>
                 快捷操作
               </div>
-              <PaletteAction
-                icon={<Plus className="h-4 w-4" />}
-                label="新建对话"
-                shortcut="Ctrl N"
-                onClick={() => {
-                  startNewConversation();
-                  setOpen(false);
-                }}
-              />
+              <PaletteAction icon={<Plus className="h-4 w-4" />} label="新建对话" shortcut="Ctrl N" onClick={() => closeAnd(startNewConversation)} />
+              <PaletteAction icon={<FolderOpen className="h-4 w-4" />} label="打开项目空间" onClick={() => closeAnd(openProjects)} />
+              <PaletteAction icon={<Globe className="h-4 w-4" />} label="打开云浏览器" onClick={() => closeAnd(() => setRightPanelTab('browser'))} />
+              <PaletteAction icon={<Users className="h-4 w-4" />} label="查看子代理监控" onClick={() => closeAnd(() => setRightPanelTab('subagents'))} />
+              <PaletteAction icon={<Brain className="h-4 w-4" />} label="长期记忆管理" onClick={() => closeAnd(() => openSettings('memories'))} />
+              <PaletteAction icon={<BookOpen className="h-4 w-4" />} label="技能库（Skills）" onClick={() => closeAnd(() => openSettings('skills'))} />
+              <PaletteAction icon={<Plug className="h-4 w-4" />} label="MCP 服务配置" onClick={() => closeAnd(() => openSettings('mcp'))} />
+              <PaletteAction icon={<Clock className="h-4 w-4" />} label="定时任务" onClick={() => closeAnd(() => openSettings('schedules'))} />
+              <PaletteAction icon={<BarChart3 className="h-4 w-4" />} label="用量与额度" onClick={() => closeAnd(() => openSettings('usage'))} />
+              <PaletteAction icon={<Bell className="h-4 w-4" />} label="消息推送（Bark）" onClick={() => closeAnd(() => openSettings('notifications'))} />
               <PaletteAction
                 icon={resolvedTheme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
                 label={resolvedTheme === 'dark' ? '切换为浅色主题' : '切换为深色主题'}
-                onClick={() => {
-                  setAppearance(resolvedTheme === 'dark' ? 'light' : 'dark');
-                  setOpen(false);
-                }}
+                onClick={() => closeAnd(() => setAppearance(resolvedTheme === 'dark' ? 'light' : 'dark'))}
               />
-              <PaletteAction
-                icon={<Settings className="h-4 w-4" />}
-                label="打开设置"
-                onClick={() => {
-                  openSettings('account');
-                  setOpen(false);
-                }}
-              />
+              <PaletteAction icon={<Settings className="h-4 w-4" />} label="账号与设置" onClick={() => closeAnd(() => openSettings('account'))} />
             </div>
           )}
 
@@ -152,10 +155,7 @@ export const CommandPalette: React.FC = () => {
                   key={c.id}
                   icon={<MessageSquare className="h-4 w-4 opacity-60" />}
                   label={c.title || '新对话'}
-                  onClick={() => {
-                    void selectConversation(c.id);
-                    setOpen(false);
-                  }}
+                  onClick={() => closeAnd(() => void selectConversation(c.id))}
                 />
               ))}
             </div>
@@ -175,10 +175,7 @@ export const CommandPalette: React.FC = () => {
                   <button
                     key={r.conv_id}
                     type="button"
-                    onClick={() => {
-                      void selectConversation(r.conv_id);
-                      setOpen(false);
-                    }}
+                    onClick={() => closeAnd(() => void selectConversation(r.conv_id))}
                     className="flex w-full flex-col gap-0.5 rounded-lg px-3 py-2 text-left transition-colors hover:bg-[var(--surface-subtle)]"
                   >
                     <div className="flex items-center gap-2 text-[13px] font-medium" style={{ color: 'var(--ink)' }}>
@@ -210,7 +207,7 @@ const PaletteAction: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-colors hover:bg-[var(--surface-subtle)]"
+    className="flex h-8.5 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] transition-colors hover:bg-[var(--surface-subtle)]"
     style={{ color: 'var(--ink)' }}
   >
     <span style={{ color: 'var(--secondary-ink)' }}>{icon}</span>

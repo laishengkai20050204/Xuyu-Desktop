@@ -5,10 +5,12 @@ import {
   Eye,
   File as FileIcon,
   FolderOpen,
+  Globe,
   Loader2,
   MessageSquare,
   RefreshCw,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -25,13 +27,18 @@ import {
   isHTMLFile,
   isImageFile,
   isSVGFile,
+  type JSONValue,
   type PreviewTarget,
   type RightPanelTab,
   type WorkspaceFileItem,
 } from '../types/xuyu';
 import { formatBytes } from '../utils/format';
+import { CloudBrowserPane } from './CloudBrowserPane';
+import { LiveDocReader } from './LiveDocReader';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MessageBubble } from './MessageBubble';
+import { SDUIRenderer } from './SDUIRenderer';
+import { hasRunningSubagent, SubagentsPane } from './SubagentsPane';
 import { WebArtifactFrame } from './WebArtifactFrame';
 
 const FOLDER_LABEL: Record<string, string> = {
@@ -43,6 +50,9 @@ const FOLDER_LABEL: Record<string, string> = {
 const PreviewPane: React.FC<{ target: PreviewTarget | null }> = ({ target }) => {
   const baseURL = useSettingsStore((s) => s.baseURL);
   const token = useSettingsStore((s) => s.token);
+  const syncArtifactState = useChatStore((s) => s.syncArtifactState);
+  const submitArtifact = useChatStore((s) => s.submitArtifact);
+
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +66,7 @@ const PreviewPane: React.FC<{ target: PreviewTarget | null }> = ({ target }) => 
     let alive = true;
     if (target.type === 'artifact-file') {
       const f = target.file;
-      if (isHTMLFile(f) || isSVGFile(f)) return; // handled by WebArtifactFrame
+      if (isHTMLFile(f) || isSVGFile(f)) return;
       getAuthenticatedBlobUrl(baseURL, token, f.id, f.content_rev ?? 1, f.mime)
         .then((u) => alive && setBlobUrl(u))
         .catch((e) => alive && setError((e as Error).message));
@@ -81,7 +91,7 @@ const PreviewPane: React.FC<{ target: PreviewTarget | null }> = ({ target }) => 
     return (
       <div className="flex h-full flex-col items-center justify-center px-6 text-center text-[13px]" style={{ color: 'var(--tertiary-ink)' }}>
         <Eye className="mb-2 h-6 w-6 opacity-40" />
-        <p>点击对话中的工件、活文档或工作区文件即可在此并排预览</p>
+        <p>点击对话中的工件、活文档、SDUI 卡片或工作区文件即可在此并排预览</p>
       </div>
     );
   }
@@ -140,48 +150,31 @@ const PreviewPane: React.FC<{ target: PreviewTarget | null }> = ({ target }) => 
 
   if (target.type === 'artifact-card') {
     const card = target.card;
-    const md = card.doc?.markdown || '';
-    const exportDoc = async (fmt: 'docx' | 'md') => {
-      const { bytes, filename, contentType } = await xuyuAPI.exportLiveDoc(
-        { baseURL, token },
-        card.id,
-        fmt,
-      );
-      await saveBytesToDisk(bytes, filename, contentType);
-    };
-    return (
-      <div className="flex h-full flex-col">
-        <div
-          className="flex items-center justify-between border-b px-4 py-2.5"
-          style={{ borderColor: 'var(--hairline)' }}
-        >
-          <span className="truncate text-[13px] font-semibold" style={{ color: 'var(--ink)' }}>
+    if (card.type === 'doc') {
+      return <LiveDocReader card={card} />;
+    }
+    if (card.type === 'sdui' && card.ui) {
+      return (
+        <div className="flex h-full flex-col">
+          <div className="border-b px-4 py-2.5 text-[13.5px] font-semibold" style={{ borderColor: 'var(--hairline)', color: 'var(--ink)' }}>
             {card.title}
-          </span>
-          {card.type === 'doc' && (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void exportDoc('md')}
-                className="rounded-md border px-2 py-1 text-[11.5px] hover:bg-[var(--surface-subtle)]"
-                style={{ borderColor: 'var(--hairline)', color: 'var(--secondary-ink)' }}
-              >
-                .md
-              </button>
-              <button
-                type="button"
-                onClick={() => void exportDoc('docx')}
-                className="rounded-md px-2 py-1 text-[11.5px] font-medium"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
-              >
-                导出 Word
-              </button>
-            </div>
-          )}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <SDUIRenderer
+              artifactId={card.id}
+              root={card.ui}
+              state={(card.state as Record<string, JSONValue>) || {}}
+              disabled={card.status === 'submitted' && card.mode === 'prompt'}
+              onStateChange={(next) => syncArtifactState(card.id, next)}
+              onSubmit={(st, summary) => void submitArtifact(card.id, st, summary)}
+            />
+          </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          <MarkdownRenderer content={md} />
-        </div>
+      );
+    }
+    return (
+      <div className="p-4 text-[13px]" style={{ color: 'var(--secondary-ink)' }}>
+        {card.title}
       </div>
     );
   }
@@ -459,17 +452,22 @@ export const RightPanel: React.FC = () => {
   const setRightPanelTab = useChatStore((s) => s.setRightPanelTab);
   const setRightPanelOpen = useChatStore((s) => s.setRightPanelOpen);
   const previewTarget = useChatStore((s) => s.previewTarget);
+  const activeConvId = useChatStore((s) => s.activeConvId);
+  const messagesByConv = useChatStore((s) => s.messagesByConv);
 
-  const [width, setWidth] = useState(460);
+  const [width, setWidth] = useState(500);
 
   if (!rightPanelOpen) return null;
+
+  const activeMsgs = activeConvId ? messagesByConv[activeConvId] || [] : [];
+  const subRunning = hasRunningSubagent(activeMsgs);
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = width;
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(760, Math.max(320, startW + (startX - ev.clientX)));
+      const next = Math.min(820, Math.max(340, startW + (startX - ev.clientX)));
       setWidth(next);
     };
     const onUp = () => {
@@ -480,10 +478,12 @@ export const RightPanel: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
-  const tabs: { id: RightPanelTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'preview', label: '画布预览', icon: <Eye className="h-3.5 w-3.5" /> },
-    { id: 'workspace', label: '工作区', icon: <FolderOpen className="h-3.5 w-3.5" /> },
-    { id: 'sidechat', label: '临时对话', icon: <MessageSquare className="h-3.5 w-3.5" /> },
+  const tabs: { id: RightPanelTab; label: string; icon: React.ReactNode; dot?: boolean }[] = [
+    { id: 'preview', label: '画布', icon: <Eye className="h-3.5 w-3.5" /> },
+    { id: 'workspace', label: '文件', icon: <FolderOpen className="h-3.5 w-3.5" /> },
+    { id: 'sidechat', label: '临时', icon: <MessageSquare className="h-3.5 w-3.5" /> },
+    { id: 'subagents', label: '子代理', icon: <Users className="h-3.5 w-3.5" />, dot: subRunning },
+    { id: 'browser', label: '浏览器', icon: <Globe className="h-3.5 w-3.5" /> },
   ];
 
   return (
@@ -503,10 +503,10 @@ export const RightPanel: React.FC = () => {
 
       {/* Tab Bar */}
       <div
-        className="flex h-10 shrink-0 items-center justify-between border-b px-2"
+        className="flex h-10 shrink-0 items-center justify-between border-b px-1.5"
         style={{ borderColor: 'var(--hairline)', backgroundColor: 'var(--sidebar)' }}
       >
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5 overflow-x-auto">
           {tabs.map((t) => {
             const active = rightPanelTab === t.id;
             return (
@@ -514,7 +514,7 @@ export const RightPanel: React.FC = () => {
                 key={t.id}
                 type="button"
                 onClick={() => setRightPanelTab(t.id)}
-                className="flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-colors"
+                className="relative flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition-colors"
                 style={{
                   backgroundColor: active ? 'var(--surface)' : 'transparent',
                   color: active ? 'var(--ink)' : 'var(--secondary-ink)',
@@ -523,6 +523,12 @@ export const RightPanel: React.FC = () => {
               >
                 {t.icon}
                 <span>{t.label}</span>
+                {t.dot && (
+                  <span
+                    className="ml-0.5 h-1.5 w-1.5 rounded-full animate-pulse"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  />
+                )}
               </button>
             );
           })}
@@ -530,7 +536,7 @@ export const RightPanel: React.FC = () => {
         <button
           type="button"
           onClick={() => setRightPanelOpen(false)}
-          className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--surface-subtle)]"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-[var(--surface-subtle)]"
           style={{ color: 'var(--tertiary-ink)' }}
         >
           <X className="h-4 w-4" />
@@ -542,6 +548,8 @@ export const RightPanel: React.FC = () => {
         {rightPanelTab === 'preview' && <PreviewPane target={previewTarget} />}
         {rightPanelTab === 'workspace' && <WorkspacePane />}
         {rightPanelTab === 'sidechat' && <SideChatPane />}
+        {rightPanelTab === 'subagents' && <SubagentsPane />}
+        {rightPanelTab === 'browser' && <CloudBrowserPane />}
       </div>
     </aside>
   );

@@ -16,8 +16,9 @@ import type {
   JSONValue,
   PendingUpload,
   PreviewTarget,
-  ProjectSummary,
+  ProjectItem,
   RightPanelTab,
+  SettingsTab,
   WorkspaceFileItem,
 } from '../types/xuyu';
 import { useSettingsStore } from './useSettingsStore';
@@ -30,7 +31,14 @@ interface ActivePoll {
   cancelled: boolean;
 }
 
+export interface ToastMessage {
+  id: number;
+  type: 'info' | 'success' | 'error';
+  text: string;
+}
+
 const activePolls = new Map<string, ActivePoll>();
+let toastTimer: number | null = null;
 
 async function maybeNotifyFinished(title: string, body: string): Promise<void> {
   if (typeof document === 'undefined' || !document.hidden) return;
@@ -85,25 +93,30 @@ interface ChatState {
   loadingList: boolean;
   loadingConvId: string | null;
   selectedProjectId: string | null;
-  projects: ProjectSummary[];
+  projects: ProjectItem[];
   accountArtifacts: AccountArtifact[];
   workspaceFilesByConv: Record<string, WorkspaceFileItem[]>;
   loadingWorkspace: boolean;
   pendingUploads: PendingUpload[];
+  referencedArtifactIds: string[];
 
   // Draft quote from SideChat
   draftQuote: string;
   setDraftQuote: (q: string) => void;
 
-  // UI panels
+  // UI panels & modals
   sidebarOpen: boolean;
   rightPanelOpen: boolean;
   rightPanelTab: RightPanelTab;
   previewTarget: PreviewTarget | null;
   commandPaletteOpen: boolean;
   settingsOpen: boolean;
-  settingsTab: 'account' | 'appearance' | 'artifacts';
+  settingsTab: SettingsTab;
+  projectsOpen: boolean;
   errorBanner: string | null;
+  toast: ToastMessage | null;
+  jumpToMessageId: string | null;
+  mcpRefreshTick: number;
 
   // SideChat (ephemeral conversation per parent)
   sideConvIdByParent: Record<string, string>;
@@ -115,10 +128,20 @@ interface ChatState {
   setRightPanelTab: (tab: RightPanelTab) => void;
   openPreview: (target: PreviewTarget) => void;
   setCommandPaletteOpen: (open: boolean) => void;
-  openSettings: (tab?: 'account' | 'appearance' | 'artifacts') => void;
+  openSettings: (tab?: SettingsTab) => void;
   closeSettings: () => void;
+  openProjects: () => void;
+  closeProjects: () => void;
   setSelectedProjectId: (id: string | null) => void;
   clearError: () => void;
+  showToast: (text: string, type?: ToastMessage['type']) => void;
+  clearToast: () => void;
+  setJumpToMessageId: (id: string | null) => void;
+  bumpMcpRefresh: () => void;
+
+  toggleReferencedArtifact: (id: string) => void;
+  removeReferencedArtifact: (id: string) => void;
+  clearReferencedArtifacts: () => void;
 
   resetAll: () => void;
   connect: () => Promise<void>;
@@ -143,11 +166,13 @@ interface ChatState {
 
   renameConversation: (convId: string, title: string) => Promise<void>;
   togglePinConversation: (convId: string) => Promise<void>;
+  assignConversationProject: (convId: string, projectId: string | null) => Promise<void>;
   deleteConversation: (convId: string) => Promise<void>;
 
   syncArtifactState: (artifactId: string, state: Record<string, JSONValue>) => void;
   submitArtifact: (artifactId: string, state: Record<string, JSONValue>, summary?: string | null) => Promise<void>;
   togglePinArtifact: (artifactId: string, pinned: boolean, meta?: { title?: string; description?: string }) => Promise<boolean>;
+  updateAccountArtifact: (artifactId: string, patch: { title?: string; description?: string }) => Promise<boolean>;
   deleteAccountArtifact: (artifactId: string) => Promise<void>;
 
   stopAllPolls: () => void;
@@ -261,7 +286,6 @@ export const useChatStore = create<ChatState>((set, get) => {
                   ),
                 };
               });
-              // Refresh list to pick up server-generated title & preview
               void get().refreshConversations();
               if (get().rightPanelOpen && get().rightPanelTab === 'workspace' && get().activeConvId === convId) {
                 void get().refreshWorkspaceFiles(convId);
@@ -306,6 +330,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     workspaceFilesByConv: {},
     loadingWorkspace: false,
     pendingUploads: [],
+    referencedArtifactIds: [],
     draftQuote: '',
     setDraftQuote: (draftQuote) => set({ draftQuote }),
 
@@ -316,7 +341,11 @@ export const useChatStore = create<ChatState>((set, get) => {
     commandPaletteOpen: false,
     settingsOpen: false,
     settingsTab: 'account',
+    projectsOpen: false,
     errorBanner: null,
+    toast: null,
+    jumpToMessageId: null,
+    mcpRefreshTick: 0,
 
     sideConvIdByParent: {},
     sideMessagesByParent: {},
@@ -329,8 +358,36 @@ export const useChatStore = create<ChatState>((set, get) => {
     setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
     openSettings: (tab = 'account') => set({ settingsOpen: true, settingsTab: tab }),
     closeSettings: () => set({ settingsOpen: false }),
+    openProjects: () => set({ projectsOpen: true }),
+    closeProjects: () => set({ projectsOpen: false }),
     setSelectedProjectId: (selectedProjectId) => set({ selectedProjectId }),
     clearError: () => set({ errorBanner: null }),
+    showToast: (text, type = 'info') => {
+      if (toastTimer) window.clearTimeout(toastTimer);
+      set({ toast: { id: Date.now(), type, text } });
+      toastTimer = window.setTimeout(() => {
+        set({ toast: null });
+        toastTimer = null;
+      }, 3200);
+    },
+    clearToast: () => {
+      if (toastTimer) window.clearTimeout(toastTimer);
+      set({ toast: null });
+    },
+    setJumpToMessageId: (jumpToMessageId) => set({ jumpToMessageId }),
+    bumpMcpRefresh: () => set((s) => ({ mcpRefreshTick: s.mcpRefreshTick + 1 })),
+
+    toggleReferencedArtifact: (id) =>
+      set((s) => ({
+        referencedArtifactIds: s.referencedArtifactIds.includes(id)
+          ? s.referencedArtifactIds.filter((x) => x !== id)
+          : [...s.referencedArtifactIds, id],
+      })),
+    removeReferencedArtifact: (id) =>
+      set((s) => ({
+        referencedArtifactIds: s.referencedArtifactIds.filter((x) => x !== id),
+      })),
+    clearReferencedArtifacts: () => set({ referencedArtifactIds: [] }),
 
     stopAllPolls: () => {
       for (const [, p] of activePolls) {
@@ -357,12 +414,15 @@ export const useChatStore = create<ChatState>((set, get) => {
         accountArtifacts: [],
         workspaceFilesByConv: {},
         pendingUploads: [],
+        referencedArtifactIds: [],
         draftQuote: '',
         rightPanelOpen: false,
+        projectsOpen: false,
         previewTarget: null,
         sideConvIdByParent: {},
         sideMessagesByParent: {},
         errorBanner: null,
+        jumpToMessageId: null,
       });
     },
 
@@ -519,6 +579,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       const readyFiles = get()
         .pendingUploads.filter((u) => u.status === 'ready' && u.file)
         .map((u) => u.file!);
+      const refIds = [...get().referencedArtifactIds];
       const quote = get().draftQuote.trim();
       const baseText = rawText.trim();
       const finalText = quote ? `> ${quote.replace(/\n/g, '\n> ')}\n\n${baseText}` : baseText;
@@ -566,6 +627,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       set((s) => ({
         activeConvId: convId,
         draftQuote: '',
+        referencedArtifactIds: [],
         errorBanner: null,
         messagesByConv: {
           ...s.messagesByConv,
@@ -596,6 +658,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           convId,
           text: finalText,
           attachments: readyFiles.map((f) => f.id),
+          referencedArtifactIds: refIds,
           projectId,
         });
         set((s) => {
@@ -832,6 +895,22 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
     },
 
+    assignConversationProject: async (convId, projectId) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      set((s) => ({
+        conversations: s.conversations.map((c) =>
+          c.id === convId ? { ...c, project_id: projectId } : c,
+        ),
+      }));
+      try {
+        await xuyuAPI.setProject(ctx, convId, projectId);
+        void get().refreshProjects();
+      } catch (e) {
+        set({ errorBanner: (e as Error).message });
+        void get().refreshConversations();
+      }
+    },
+
     deleteConversation: async (convId) => {
       const ctx = useSettingsStore.getState().getAPICtx();
       for (const [rid, p] of activePolls) {
@@ -855,7 +934,6 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     syncArtifactState: (artifactId, state) => {
-      // Optimistically update local message artifacts & cards
       const patch = (msgs: ChatMessage[]) =>
         msgs.map((m) => ({
           ...m,
@@ -863,17 +941,21 @@ export const useChatStore = create<ChatState>((set, get) => {
           cards: m.cards.map((c) => (c.id === artifactId ? { ...c, state } : c)),
         }));
       const convId = get().activeConvId;
-      if (convId) {
-        set((s) => ({
-          messagesByConv: {
-            ...s.messagesByConv,
-            [convId]: patch(s.messagesByConv[convId] || []),
-          },
-          accountArtifacts: s.accountArtifacts.map((a) =>
-            a.id === artifactId ? { ...a, state } : a,
-          ),
-        }));
-      }
+      set((s) => ({
+        messagesByConv: convId
+          ? {
+              ...s.messagesByConv,
+              [convId]: patch(s.messagesByConv[convId] || []),
+            }
+          : s.messagesByConv,
+        accountArtifacts: s.accountArtifacts.map((a) =>
+          a.id === artifactId ? { ...a, state } : a,
+        ),
+        previewTarget:
+          s.previewTarget?.type === 'artifact-card' && s.previewTarget.card.id === artifactId
+            ? { type: 'artifact-card', card: { ...s.previewTarget.card, state } }
+            : s.previewTarget,
+      }));
 
       const prevTimer = syncTimers.get(artifactId);
       if (prevTimer) window.clearTimeout(prevTimer);
@@ -919,6 +1001,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         if (res.assistant_message.run_id) {
           startPollingRun(res.assistant_message.run_id, targetConvId, res.assistant_message.id, false);
         }
+        get().showToast('已提交并唤醒智能体继续处理', 'success');
       } catch (e) {
         set({ errorBanner: (e as Error).message });
       }
@@ -929,13 +1012,30 @@ export const useChatStore = create<ChatState>((set, get) => {
       try {
         if (pinned) {
           await xuyuAPI.promoteArtifact(ctx, artifactId, meta);
+          get().showToast('已固定到常驻工件', 'success');
         } else {
           await xuyuAPI.unpromoteArtifact(ctx, artifactId);
+          get().showToast('已取消固定', 'info');
         }
         await get().refreshAccountArtifacts();
         return true;
       } catch (e) {
         set({ errorBanner: (e as Error).message });
+        return false;
+      }
+    },
+
+    updateAccountArtifact: async (artifactId, patch) => {
+      const ctx = useSettingsStore.getState().getAPICtx();
+      try {
+        const updated = await xuyuAPI.updateAccountArtifact(ctx, artifactId, patch);
+        set((s) => ({
+          accountArtifacts: s.accountArtifacts.map((a) => (a.id === artifactId ? updated : a)),
+        }));
+        get().showToast('工件信息已更新', 'success');
+        return true;
+      } catch (e) {
+        get().showToast((e as Error).message, 'error');
         return false;
       }
     },

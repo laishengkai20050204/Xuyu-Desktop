@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   FolderOpen,
+  FolderPlus,
   Layers,
   Pencil,
   Pin,
@@ -34,14 +35,17 @@ export const Sidebar: React.FC = () => {
   const refreshConversations = useChatStore((s) => s.refreshConversations);
   const renameConversation = useChatStore((s) => s.renameConversation);
   const togglePinConversation = useChatStore((s) => s.togglePinConversation);
+  const assignConversationProject = useChatStore((s) => s.assignConversationProject);
   const deleteConversation = useChatStore((s) => s.deleteConversation);
   const setCommandPaletteOpen = useChatStore((s) => s.setCommandPaletteOpen);
   const openSettings = useChatStore((s) => s.openSettings);
+  const openProjects = useChatStore((s) => s.openProjects);
 
   const user = useSettingsStore((s) => s.user);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [projectMenuId, setProjectMenuId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     if (!selectedProjectId) return conversations;
@@ -55,9 +59,7 @@ export const Sidebar: React.FC = () => {
   const commitRename = async (id: string) => {
     const clean = editValue.trim();
     setEditingId(null);
-    if (clean) {
-      await renameConversation(id, clean);
-    }
+    if (clean) await renameConversation(id, clean);
   };
 
   return (
@@ -67,6 +69,7 @@ export const Sidebar: React.FC = () => {
         backgroundColor: 'var(--sidebar)',
         borderColor: 'var(--hairline)',
       }}
+      onClick={() => setProjectMenuId(null)}
     >
       {/* Brand + New Chat */}
       <div className="px-3 pt-3 pb-2">
@@ -119,40 +122,56 @@ export const Sidebar: React.FC = () => {
         </button>
       </div>
 
-      {/* Project Filter Pills */}
-      {projects.length > 0 && (
-        <div className="flex gap-1 overflow-x-auto px-3 pb-2">
+      {/* Projects Entry + Filter Pills */}
+      <div className="px-3 pb-2">
+        <div className="mb-1.5 flex items-center justify-between px-1">
+          <span className="text-[11px] font-medium" style={{ color: 'var(--tertiary-ink)' }}>
+            项目
+          </span>
           <button
             type="button"
-            onClick={() => setSelectedProjectId(null)}
-            className="shrink-0 rounded-full px-2.5 py-1 text-[11.5px] transition-colors"
-            style={{
-              backgroundColor: !selectedProjectId ? 'var(--accent)' : 'var(--surface-subtle)',
-              color: !selectedProjectId ? 'var(--on-accent)' : 'var(--secondary-ink)',
-            }}
+            onClick={openProjects}
+            className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition-colors hover:bg-[var(--sidebar-active)]"
+            style={{ color: 'var(--secondary-ink)' }}
           >
-            全部
+            <FolderPlus className="h-3 w-3" />
+            管理
           </button>
-          {projects.map((p) => {
-            const active = selectedProjectId === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setSelectedProjectId(active ? null : p.id)}
-                className="flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] transition-colors"
-                style={{
-                  backgroundColor: active ? 'var(--accent)' : 'var(--surface-subtle)',
-                  color: active ? 'var(--on-accent)' : 'var(--secondary-ink)',
-                }}
-              >
-                <FolderOpen className="h-3 w-3" />
-                <span className="max-w-[96px] truncate">{p.name}</span>
-              </button>
-            );
-          })}
         </div>
-      )}
+        {projects.length > 0 && (
+          <div className="flex gap-1 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              onClick={() => setSelectedProjectId(null)}
+              className="shrink-0 rounded-full px-2.5 py-1 text-[11.5px] transition-colors"
+              style={{
+                backgroundColor: !selectedProjectId ? 'var(--accent)' : 'var(--surface-subtle)',
+                color: !selectedProjectId ? 'var(--on-accent)' : 'var(--secondary-ink)',
+              }}
+            >
+              全部
+            </button>
+            {projects.map((p) => {
+              const active = selectedProjectId === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setSelectedProjectId(active ? null : p.id)}
+                  className="flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--accent)' : 'var(--surface-subtle)',
+                    color: active ? 'var(--on-accent)' : 'var(--secondary-ink)',
+                  }}
+                >
+                  <FolderOpen className="h-3 w-3" />
+                  <span className="max-w-[96px] truncate">{p.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Conversation List */}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-1">
@@ -173,6 +192,7 @@ export const Sidebar: React.FC = () => {
                 {group.items.map((conv) => {
                   const active = conv.id === activeConvId;
                   const editing = editingId === conv.id;
+                  const showProjMenu = projectMenuId === conv.id;
                   return (
                     <div
                       key={conv.id}
@@ -247,6 +267,17 @@ export const Sidebar: React.FC = () => {
                             className="hidden items-center gap-0.5 group-hover:flex"
                             onClick={(e) => e.stopPropagation()}
                           >
+                            {projects.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setProjectMenuId(showProjMenu ? null : conv.id)}
+                                title="归入项目"
+                                className="flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--surface)]"
+                                style={{ color: conv.project_id ? 'var(--ink)' : 'var(--secondary-ink)' }}
+                              >
+                                <FolderOpen className="h-3 w-3" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => void togglePinConversation(conv.id)}
@@ -286,6 +317,46 @@ export const Sidebar: React.FC = () => {
                               <Trash2 className="h-3 w-3" />
                             </button>
                           </div>
+
+                          {showProjMenu && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="absolute top-8 right-1 z-40 w-[160px] rounded-xl border p-1"
+                              style={{
+                                backgroundColor: 'var(--surface)',
+                                borderColor: 'var(--hairline)',
+                                boxShadow: 'var(--shadow)',
+                              }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void assignConversationProject(conv.id, null);
+                                  setProjectMenuId(null);
+                                }}
+                                className="flex w-full items-center justify-between rounded-md px-2 py-1 text-[12px] hover:bg-[var(--surface-subtle)]"
+                                style={{ color: 'var(--secondary-ink)' }}
+                              >
+                                <span>无项目</span>
+                                {!conv.project_id && <Check className="h-3 w-3" />}
+                              </button>
+                              {projects.map((p) => (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  onClick={() => {
+                                    void assignConversationProject(conv.id, p.id);
+                                    setProjectMenuId(null);
+                                  }}
+                                  className="flex w-full items-center justify-between rounded-md px-2 py-1 text-[12px] hover:bg-[var(--surface-subtle)]"
+                                  style={{ color: 'var(--ink)' }}
+                                >
+                                  <span className="truncate">{p.name}</span>
+                                  {conv.project_id === p.id && <Check className="h-3 w-3 shrink-0" />}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </>
                       )}
                     </div>

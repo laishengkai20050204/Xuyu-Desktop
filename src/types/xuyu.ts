@@ -70,6 +70,76 @@ export interface CardItem {
   checked?: boolean | null;
 }
 
+// ==================== SDUI (emit_ui) ====================
+
+export interface SDUIChartPoint {
+  x: string;
+  y: number;
+  group?: string | null;
+}
+
+export interface SDUICondition {
+  eq?: [JSONValue, JSONValue] | null;
+  neq?: [JSONValue, JSONValue] | null;
+  truthy?: string | null;
+  falsy?: string | null;
+}
+
+export interface SDUIAction {
+  type: string; // set_state | toggle_state | submit | copy | open_url
+  key?: string | null;
+  patch?: Record<string, JSONValue> | null;
+  summary?: string | null;
+  text?: string | null;
+  url?: string | null;
+}
+
+export interface SDUINode {
+  id?: string;
+  type: string;
+  when?: SDUICondition | null;
+
+  // Layout
+  spacing?: string | null; // xs | sm | md | lg
+  columns?: number | null;
+  surface?: string | null; // card | subtle | none
+  wrap?: boolean | null;
+  children?: SDUINode[] | null;
+
+  // Display
+  title?: string | null;
+  text?: string | null;
+  label?: string | null;
+  value?: string | number | null;
+  delta?: string | null;
+  detail?: string | null;
+  style?: string | null;
+  tone?: string | null;
+  lines?: number | null;
+
+  // Chart
+  kind?: string | null; // line | bar | area
+  height?: number | null;
+  unit?: string | null;
+  series?: SDUIChartPoint[] | null;
+
+  // Interactive
+  bind?: string | null;
+  options?: string[] | null;
+  multi?: boolean | null;
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  placeholder?: string | null;
+  multiline?: boolean | null;
+
+  // Button
+  icon?: string | null;
+  action?: SDUIAction | null;
+}
+
+// ==================== LiveDoc ====================
+
 export interface LiveDocBlock {
   id: string;
   kind: string; // heading | paragraph | list | quote | code | table | divider
@@ -79,11 +149,19 @@ export interface LiveDocBlock {
   lang?: string | null;
 }
 
+export interface LiveDocAnnotation {
+  id: string;
+  block_id: string;
+  text: string;
+  created_at: number;
+}
+
 export interface LiveDocPayload {
   markdown: string;
   blocks: LiveDocBlock[];
   word_count?: number;
   section_count?: number;
+  version?: number;
 }
 
 export interface ArtifactCard {
@@ -97,7 +175,7 @@ export interface ArtifactCard {
   submit_label?: string | null;
   items?: CardItem[];
   fields?: FormField[] | null;
-  ui?: Record<string, JSONValue> | null;
+  ui?: SDUINode | null;
   doc?: LiveDocPayload | null;
   state?: Record<string, JSONValue> | null;
   state_rev?: number | null;
@@ -147,6 +225,22 @@ export interface ToolStep {
   result?: string | null;
   failed?: boolean;
   running?: boolean;
+}
+
+export interface SubagentRecord {
+  id: string;
+  stepId: string;
+  turnIndex: number;
+  userMessageId: string;
+  turnDate: number;
+  title: string;
+  role?: string;
+  model?: string;
+  prompt?: string;
+  result?: string;
+  running: boolean;
+  failed: boolean;
+  children: ToolStep[];
 }
 
 export interface MessageStats {
@@ -227,6 +321,8 @@ export interface WorkspaceFileItem {
   modified_at: number;
 }
 
+// ==================== Projects ====================
+
 export interface ProjectSummary {
   id: string;
   name: string;
@@ -234,9 +330,302 @@ export interface ProjectSummary {
   icon?: string;
   color?: string;
   instructions?: string;
+  pinned?: boolean;
+  memory_enabled?: boolean;
+  conv_count?: number;
+  file_count?: number;
+  memory_count?: number;
   conversation_count?: number;
+  created_at?: number;
   updated_at?: number;
 }
+
+export interface ProjectItem {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  icon: string;
+  pinned: boolean;
+  memory_enabled: boolean;
+  created_at: number;
+  updated_at: number;
+  conv_count: number;
+  file_count: number;
+  memory_count: number;
+}
+
+export interface ProjectKnowledgeFile {
+  id: string;
+  project_id: string;
+  title: string;
+  content: string;
+  mime: string;
+  size: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ProjectMemoryItem {
+  id: string;
+  project_id: string;
+  content: string;
+  pinned: boolean;
+  source: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ProjectDetailResponse {
+  project: ProjectItem;
+  files: ProjectKnowledgeFile[];
+  memories?: ProjectMemoryItem[];
+}
+
+// ==================== Memories ====================
+
+export type MemoryCategory = 'preference' | 'profile' | 'project' | 'rule';
+
+export interface MemoryItem {
+  id: string;
+  category: MemoryCategory | string;
+  content: string;
+  pinned: boolean;
+  source: string;
+  source_conv_id?: string | null;
+  created_at?: number | null;
+  updated_at?: number | null;
+}
+
+export interface MemorySettings {
+  enabled: boolean;
+  auto_save: boolean;
+}
+
+export interface MemoryListResponse {
+  data: MemoryItem[];
+  settings: MemorySettings;
+}
+
+// ==================== Skills ====================
+
+export interface SkillItem {
+  name: string;
+  description: string;
+  aliases: string[];
+  source: string; // builtin | global | user
+  requires_full: boolean;
+  enabled: boolean;
+  editable: boolean;
+  resources: string[];
+}
+
+export interface SkillDetailItem extends SkillItem {
+  content: string;
+}
+
+// ==================== MCP ====================
+
+export interface MCPOAuthStatus {
+  status: string; // authorized | expired | none
+  has_refresh_token: boolean;
+  expires_at?: number | null;
+  authorized_at?: number | null;
+  client_id: string;
+  scope: string;
+  has_client_secret: boolean;
+}
+
+export interface MCPServerItem {
+  id: string;
+  name: string;
+  transport: string; // http | sse | stdio
+  url: string;
+  headers: Record<string, string>;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  enabled: boolean;
+  allowed: boolean;
+  oauth?: MCPOAuthStatus | null;
+}
+
+export interface MCPToolSummary {
+  name: string;
+  description: string;
+}
+
+export interface MCPTestResult {
+  ok: boolean;
+  elapsed_ms: number;
+  tool_count: number;
+  tools: MCPToolSummary[];
+}
+
+export interface MCPImportResult {
+  imported: string[];
+  skipped: string[];
+  data: MCPServerItem[];
+}
+
+// ==================== Schedules ====================
+
+export interface ScheduledTaskItem {
+  id: string;
+  name: string;
+  prompt: string;
+  schedule_kind: string; // daily | interval | once
+  time_spec: string;
+  model: string;
+  enabled: boolean;
+  last_run_at?: number | null;
+  next_run_at?: number | null;
+  last_conv_id: string;
+  last_status?: string | null;
+}
+
+export interface ScheduleRunItem {
+  id: string;
+  schedule_id: string;
+  conv_id: string;
+  conv_title: string;
+  run_id: string;
+  trigger_type: string;
+  status: string;
+  error: string;
+  created_at?: number | null;
+  finished_at?: number | null;
+}
+
+// ==================== Cloud Browser ====================
+
+export interface BrowserTabItem {
+  id: string;
+  title: string;
+  url: string;
+}
+
+export interface BrowserStateDTO {
+  available: boolean;
+  error?: string | null;
+  tabs?: BrowserTabItem[] | null;
+  active_tab_id?: string | null;
+  url?: string | null;
+  title?: string | null;
+  width?: number | null;
+  height?: number | null;
+  seq?: number | null;
+}
+
+export type BrowserFrameResult =
+  | {
+      notModified: true;
+      url: string | null;
+      title: string | null;
+      tabId: string | null;
+      seq: number;
+      width: number;
+      height: number;
+    }
+  | {
+      notModified: false;
+      bytes: Uint8Array;
+      contentType: string;
+      url: string | null;
+      title: string | null;
+      tabId: string | null;
+      seq: number;
+      width: number;
+      height: number;
+    };
+
+// ==================== Usage ====================
+
+export interface UsageBucket {
+  cost_usd: number;
+  calls: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+}
+
+export interface UsageModelItem {
+  model: string;
+  cost_usd: number;
+  calls: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+}
+
+export interface UsageSourceItem {
+  source: string;
+  label: string;
+  cost_usd: number;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+export interface UsageDailyItem {
+  date: string;
+  cost_usd: number;
+  calls: number;
+}
+
+export interface UsageRecentItem {
+  id: string;
+  source: string;
+  source_label: string;
+  model: string;
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  estimated: boolean;
+  conv_id: string;
+  created_at: number;
+}
+
+export interface WeeklyQuota {
+  limit_usd: number;
+  used_usd: number;
+  remaining_usd: number;
+  used_ratio: number;
+  enforced: boolean;
+  exceeded: boolean;
+  week_start: number;
+  reset_at: number;
+  calls: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+}
+
+export interface UsageSummaryResponse {
+  usd_to_cny: number;
+  pricing_group?: string | null;
+  weekly_quota?: WeeklyQuota | null;
+  today: UsageBucket;
+  last_7d: UsageBucket;
+  last_30d: UsageBucket;
+  all_time: UsageBucket;
+  by_model: UsageModelItem[];
+  by_source: UsageSourceItem[];
+  daily: UsageDailyItem[];
+  recent: UsageRecentItem[];
+}
+
+// ==================== Notifications ====================
+
+export interface NotificationSettings {
+  bark_enabled: boolean;
+  bark_url: string;
+  bark_group: string;
+  bark_min_seconds: number;
+}
+
+// ==================== UI State Types ====================
 
 export interface PendingUpload {
   id: string;
@@ -249,7 +638,18 @@ export interface PendingUpload {
   error?: string;
 }
 
-export type RightPanelTab = 'preview' | 'workspace' | 'sidechat';
+export type RightPanelTab = 'preview' | 'workspace' | 'sidechat' | 'subagents' | 'browser';
+
+export type SettingsTab =
+  | 'account'
+  | 'appearance'
+  | 'artifacts'
+  | 'memories'
+  | 'skills'
+  | 'mcp'
+  | 'schedules'
+  | 'usage'
+  | 'notifications';
 
 export type PreviewTarget =
   | { type: 'artifact-file'; file: FileAttachment }

@@ -14,6 +14,7 @@ import { xuyuAPI } from '../api/xuyu';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import type { ArtifactCard, FormField, JSONValue } from '../types/xuyu';
+import { SDUIRenderer } from './SDUIRenderer';
 
 interface NativeCardViewProps {
   card: ArtifactCard;
@@ -27,6 +28,7 @@ export const NativeCardView: React.FC<NativeCardViewProps> = ({ card }) => {
   const submitArtifact = useChatStore((s) => s.submitArtifact);
   const togglePinArtifact = useChatStore((s) => s.togglePinArtifact);
   const openPreview = useChatStore((s) => s.openPreview);
+  const showToast = useChatStore((s) => s.showToast);
 
   const [formState, setFormState] = useState<Record<string, JSONValue>>(() => {
     const init: Record<string, JSONValue> = { ...(card.state || {}) };
@@ -40,7 +42,7 @@ export const NativeCardView: React.FC<NativeCardViewProps> = ({ card }) => {
     return init;
   });
   const [submitting, setSubmitting] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<string | null>(null);
 
   const isPinned =
     card.scope === 'account' || accountArtifacts.some((a) => a.id === card.id);
@@ -82,17 +84,20 @@ export const NativeCardView: React.FC<NativeCardViewProps> = ({ card }) => {
     }
   };
 
-  const handleExportDoc = async (fmt: 'docx' | 'md') => {
-    setExporting(true);
+  const handleExportDoc = async (fmt: 'docx' | 'pdf' | 'md') => {
+    setExporting(fmt);
     try {
       const { bytes, filename, contentType } = await xuyuAPI.exportLiveDoc(
         { baseURL, token },
         card.id,
         fmt,
       );
-      await saveBytesToDisk(bytes, filename, contentType);
+      const saved = await saveBytesToDisk(bytes, filename, contentType);
+      if (saved) showToast(`已导出 ${filename}`, 'success');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
     } finally {
-      setExporting(false);
+      setExporting(null);
     }
   };
 
@@ -151,11 +156,11 @@ export const NativeCardView: React.FC<NativeCardViewProps> = ({ card }) => {
               {isPinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
             </button>
           )}
-          {card.type === 'doc' && (
+          {(card.type === 'doc' || card.type === 'sdui') && (
             <button
               type="button"
               onClick={() => openPreview({ type: 'artifact-card', card })}
-              title="在右侧阅读全文"
+              title="在右侧展开"
               className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--surface)]"
               style={{ color: 'var(--tertiary-ink)' }}
             >
@@ -265,7 +270,7 @@ export const NativeCardView: React.FC<NativeCardViewProps> = ({ card }) => {
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3" style={{ borderColor: 'var(--hairline)' }}>
               <span className="text-[11.5px]" style={{ color: 'var(--tertiary-ink)' }}>
-                约 {wordCount} 字
+                约 {wordCount} 字 · 支持按段批注与轻编辑
               </span>
               <div className="flex items-center gap-1.5">
                 <button
@@ -274,17 +279,26 @@ export const NativeCardView: React.FC<NativeCardViewProps> = ({ card }) => {
                   className="rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--surface-subtle)]"
                   style={{ borderColor: 'var(--hairline)', color: 'var(--ink)' }}
                 >
-                  右侧阅读
+                  阅读与批注
                 </button>
                 <button
                   type="button"
-                  disabled={exporting}
+                  disabled={exporting !== null}
+                  onClick={() => void handleExportDoc('pdf')}
+                  className="rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                  style={{ borderColor: 'var(--hairline)', color: 'var(--secondary-ink)' }}
+                >
+                  {exporting === 'pdf' ? '导出中' : 'PDF'}
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting !== null}
                   onClick={() => void handleExportDoc('docx')}
                   className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12px] font-medium transition-opacity disabled:opacity-50"
                   style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
                 >
                   <Download className="h-3 w-3" />
-                  导出 Word
+                  {exporting === 'docx' ? '导出中' : '导出 Word'}
                 </button>
               </div>
             </div>
@@ -317,10 +331,15 @@ export const NativeCardView: React.FC<NativeCardViewProps> = ({ card }) => {
           </form>
         )}
 
-        {card.type === 'sdui' && (
-          <div className="text-[12.5px]" style={{ color: 'var(--secondary-ink)' }}>
-            该原生交互卡片（SDUI）将在后续版本完整渲染，当前已保留数据状态。
-          </div>
+        {card.type === 'sdui' && card.ui && (
+          <SDUIRenderer
+            artifactId={card.id}
+            root={card.ui}
+            state={(card.state as Record<string, JSONValue>) || {}}
+            disabled={isSubmitted && card.mode === 'prompt'}
+            onStateChange={(next) => syncArtifactState(card.id, next)}
+            onSubmit={(st, summary) => void submitArtifact(card.id, st, summary)}
+          />
         )}
       </div>
     </div>

@@ -12,6 +12,8 @@ export const ChatView: React.FC = () => {
   const loadingConvId = useChatStore((s) => s.loadingConvId);
   const errorBanner = useChatStore((s) => s.errorBanner);
   const clearError = useChatStore((s) => s.clearError);
+  const jumpToMessageId = useChatStore((s) => s.jumpToMessageId);
+  const setJumpToMessageId = useChatStore((s) => s.setJumpToMessageId);
   const model = useSettingsStore((s) => s.model);
   const models = useSettingsStore((s) => s.models);
 
@@ -45,6 +47,24 @@ export const ChatView: React.FC = () => {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages.length, activeRunMsg?.progress?.label, activeRunMsg?.trace.length]);
+
+  useEffect(() => {
+    if (!jumpToMessageId) return;
+    const el = document.getElementById(`msg-${jumpToMessageId}`);
+    if (el) {
+      shouldStickRef.current = false;
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.animate(
+        [
+          { outline: '2px solid transparent' },
+          { outline: '2px solid var(--border-focus)' },
+          { outline: '2px solid transparent' },
+        ],
+        { duration: 1400 },
+      );
+    }
+    setJumpToMessageId(null);
+  }, [jumpToMessageId, setJumpToMessageId]);
 
   const activeModelName = models.find((m) => m.id === model)?.label || model;
 
@@ -105,11 +125,12 @@ export const ChatView: React.FC = () => {
         ) : (
           <div className="mx-auto flex w-full max-w-[820px] flex-col gap-6 py-7">
             {messages.map((msg) => (
-              <MessageBubble
-                key={msg.clientID || msg.id}
-                message={msg}
-                onRecallToInput={(txt) => setRecalledDraft(txt)}
-              />
+              <div key={msg.clientID || msg.id} id={`msg-${msg.id}`} className="rounded-xl">
+                <MessageBubble
+                  message={msg}
+                  onRecallToInput={(txt) => setRecalledDraft(txt)}
+                />
+              </div>
             ))}
             <div ref={bottomRef} className="h-2" />
           </div>

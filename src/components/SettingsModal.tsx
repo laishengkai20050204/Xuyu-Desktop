@@ -1,11 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BarChart3,
+  Bell,
+  BookOpen,
+  Brain,
+  Check,
+  Clock,
   ExternalLink,
   Layers,
   LogOut,
   Monitor,
   Moon,
   Palette,
+  Pencil,
+  Plug,
   Sun,
   Trash2,
   User,
@@ -20,7 +28,14 @@ import {
   userBadgeText,
   userDisplayName,
   type AppearanceMode,
+  type SettingsTab,
 } from '../types/xuyu';
+import { MCPPanel } from './settings/MCPPanel';
+import { MemoriesPanel } from './settings/MemoriesPanel';
+import { NotificationsPanel } from './settings/NotificationsPanel';
+import { SchedulesPanel } from './settings/SchedulesPanel';
+import { SkillsPanel } from './settings/SkillsPanel';
+import { UsagePanel } from './settings/UsagePanel';
 
 export const SettingsModal: React.FC = () => {
   const open = useChatStore((s) => s.settingsOpen);
@@ -29,6 +44,7 @@ export const SettingsModal: React.FC = () => {
   const closeSettings = useChatStore((s) => s.closeSettings);
   const accountArtifacts = useChatStore((s) => s.accountArtifacts);
   const refreshAccountArtifacts = useChatStore((s) => s.refreshAccountArtifacts);
+  const updateAccountArtifact = useChatStore((s) => s.updateAccountArtifact);
   const deleteAccountArtifact = useChatStore((s) => s.deleteAccountArtifact);
   const openPreview = useChatStore((s) => s.openPreview);
   const resetAll = useChatStore((s) => s.resetAll);
@@ -47,6 +63,10 @@ export const SettingsModal: React.FC = () => {
   const [oldPw, setOldPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [pwMsg, setPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [editingArtId, setEditingArtId] = useState<string | null>(null);
+  const [artTitle, setArtTitle] = useState('');
+  const [artDesc, setArtDesc] = useState('');
 
   useEffect(() => {
     if (open && tab === 'artifacts') {
@@ -70,10 +90,16 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
-  const navItems: { id: 'account' | 'appearance' | 'artifacts'; label: string; icon: React.ReactNode }[] = [
+  const navItems: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
     { id: 'account', label: '账号与连接', icon: <User className="h-4 w-4" /> },
     { id: 'appearance', label: '外观与提示词', icon: <Palette className="h-4 w-4" /> },
     { id: 'artifacts', label: '常驻工件', icon: <Layers className="h-4 w-4" /> },
+    { id: 'memories', label: '长期记忆', icon: <Brain className="h-4 w-4" /> },
+    { id: 'skills', label: '技能库', icon: <BookOpen className="h-4 w-4" /> },
+    { id: 'mcp', label: 'MCP 服务', icon: <Plug className="h-4 w-4" /> },
+    { id: 'schedules', label: '定时任务', icon: <Clock className="h-4 w-4" /> },
+    { id: 'usage', label: '用量与额度', icon: <BarChart3 className="h-4 w-4" /> },
+    { id: 'notifications', label: '消息推送', icon: <Bell className="h-4 w-4" /> },
   ];
 
   const appearanceOptions: { id: AppearanceMode; label: string; icon: React.ReactNode }[] = [
@@ -89,7 +115,7 @@ export const SettingsModal: React.FC = () => {
       onClick={closeSettings}
     >
       <div
-        className="animate-modal-in flex h-[540px] w-full max-w-[700px] overflow-hidden rounded-2xl border"
+        className="animate-modal-in flex h-[620px] w-full max-w-[860px] overflow-hidden rounded-2xl border"
         style={{
           backgroundColor: 'var(--surface)',
           borderColor: 'var(--hairline)',
@@ -99,13 +125,13 @@ export const SettingsModal: React.FC = () => {
       >
         {/* Left Nav */}
         <div
-          className="flex w-[190px] shrink-0 flex-col border-r p-3"
+          className="flex w-[196px] shrink-0 flex-col border-r p-3"
           style={{ backgroundColor: 'var(--sidebar)', borderColor: 'var(--hairline)' }}
         >
           <div className="mb-3 px-2 text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>
             设置
           </div>
-          <div className="space-y-1">
+          <div className="space-y-0.5 overflow-y-auto">
             {navItems.map((it) => {
               const active = tab === it.id;
               return (
@@ -113,7 +139,7 @@ export const SettingsModal: React.FC = () => {
                   key={it.id}
                   type="button"
                   onClick={() => openSettings(it.id)}
-                  className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors"
+                  className="flex h-8.5 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors"
                   style={{
                     backgroundColor: active ? 'var(--sidebar-active)' : 'transparent',
                     color: active ? 'var(--ink)' : 'var(--secondary-ink)',
@@ -146,9 +172,9 @@ export const SettingsModal: React.FC = () => {
             </button>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-6">
+          <div className="min-h-0 flex-1 overflow-y-auto p-5">
             {tab === 'account' && (
-              <>
+              <div className="space-y-6">
                 <div
                   className="flex items-center gap-3.5 rounded-xl border p-4"
                   style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--hairline)' }}
@@ -247,11 +273,11 @@ export const SettingsModal: React.FC = () => {
                     </button>
                   </div>
                 </form>
-              </>
+              </div>
             )}
 
             {tab === 'appearance' && (
-              <>
+              <div className="space-y-6">
                 <div className="space-y-2.5">
                   <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink)' }}>
                     外观主题（实时同步至交互式 HTML 工件）
@@ -284,7 +310,7 @@ export const SettingsModal: React.FC = () => {
                     全局系统提示词（可选）
                   </div>
                   <textarea
-                    rows={5}
+                    rows={6}
                     value={systemPrompt}
                     onChange={(e) => setSystemPrompt(e.target.value)}
                     placeholder="在这里填写希望絮语在所有对话中遵循的偏好或背景…"
@@ -296,7 +322,7 @@ export const SettingsModal: React.FC = () => {
                     }}
                   />
                 </div>
-              </>
+              </div>
             )}
 
             {tab === 'artifacts' && (
@@ -309,54 +335,111 @@ export const SettingsModal: React.FC = () => {
                   accountArtifacts.map((art) => (
                     <div
                       key={art.id}
-                      className="flex items-center gap-3 rounded-xl border px-3.5 py-2.5"
+                      className="rounded-xl border px-3.5 py-2.5"
                       style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--hairline)' }}
                     >
-                      <Layers className="h-4 w-4 shrink-0 opacity-60" />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[13px] font-medium" style={{ color: 'var(--ink)' }}>
-                          {art.title}
+                      {editingArtId === art.id ? (
+                        <div className="space-y-2">
+                          <input
+                            value={artTitle}
+                            onChange={(e) => setArtTitle(e.target.value)}
+                            className="h-8 w-full rounded-lg border px-2.5 text-[13px] outline-none"
+                            style={{ backgroundColor: 'var(--surface)', color: 'var(--ink)', borderColor: 'var(--border-focus)' }}
+                          />
+                          <input
+                            value={artDesc}
+                            onChange={(e) => setArtDesc(e.target.value)}
+                            placeholder="备注描述（可选）"
+                            className="h-8 w-full rounded-lg border px-2.5 text-[12px] outline-none"
+                            style={{ backgroundColor: 'var(--surface)', color: 'var(--ink)', borderColor: 'var(--hairline)' }}
+                          />
+                          <div className="flex justify-end gap-1.5">
+                            <button type="button" onClick={() => setEditingArtId(null)} className="px-2 py-1 text-[11.5px]" style={{ color: 'var(--secondary-ink)' }}>
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const ok = await updateAccountArtifact(art.id, { title: artTitle.trim(), description: artDesc.trim() });
+                                if (ok) setEditingArtId(null);
+                              }}
+                              className="flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium"
+                              style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
+                            >
+                              <Check className="h-3 w-3" />
+                              保存
+                            </button>
+                          </div>
                         </div>
-                        <div className="truncate text-[11.5px]" style={{ color: 'var(--tertiary-ink)' }}>
-                          {art.description || art.kind}
+                      ) : (
+                        <div className="flex items-center gap-3">
+                          <Layers className="h-4 w-4 shrink-0 opacity-60" />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[13px] font-medium" style={{ color: 'var(--ink)' }}>
+                              {art.title}
+                            </div>
+                            <div className="truncate text-[11.5px]" style={{ color: 'var(--tertiary-ink)' }}>
+                              {art.description || art.kind}
+                            </div>
+                          </div>
+                          {(art.file || art.card) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (art.file) {
+                                  openPreview({ type: 'artifact-file', file: art.file });
+                                } else if (art.card) {
+                                  openPreview({ type: 'artifact-card', card: art.card });
+                                }
+                                closeSettings();
+                              }}
+                              title="在右侧预览"
+                              className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--surface-subtle)]"
+                              style={{ color: 'var(--secondary-ink)' }}
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingArtId(art.id);
+                              setArtTitle(art.title);
+                              setArtDesc(art.description || '');
+                            }}
+                            title="编辑标题与备注"
+                            className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--surface-subtle)]"
+                            style={{ color: 'var(--tertiary-ink)' }}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm(`确定删除常驻工件「${art.title}」吗？`)) {
+                                void deleteAccountArtifact(art.id);
+                              }
+                            }}
+                            title="删除"
+                            className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--destructive-soft)]"
+                            style={{ color: 'var(--destructive)' }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
-                      </div>
-                      {(art.file || art.card) && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (art.file) {
-                              openPreview({ type: 'artifact-file', file: art.file });
-                            } else if (art.card) {
-                              openPreview({ type: 'artifact-card', card: art.card });
-                            }
-                            closeSettings();
-                          }}
-                          title="在右侧预览"
-                          className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--surface-subtle)]"
-                          style={{ color: 'var(--secondary-ink)' }}
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (window.confirm(`确定删除常驻工件「${art.title}」吗？`)) {
-                            void deleteAccountArtifact(art.id);
-                          }
-                        }}
-                        title="删除"
-                        className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--destructive-soft)]"
-                        style={{ color: 'var(--destructive)' }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
                     </div>
                   ))
                 )}
               </div>
             )}
+
+            {tab === 'memories' && <MemoriesPanel />}
+            {tab === 'skills' && <SkillsPanel />}
+            {tab === 'mcp' && <MCPPanel />}
+            {tab === 'schedules' && <SchedulesPanel />}
+            {tab === 'usage' && <UsagePanel />}
+            {tab === 'notifications' && <NotificationsPanel />}
           </div>
         </div>
       </div>

@@ -1,20 +1,37 @@
 import type {
   AccountArtifact,
   ArtifactCard,
+  BrowserFrameResult,
+  BrowserStateDTO,
   ChatMessage,
   Conversation,
   ConversationSearchResult,
   FileAttachment,
   JSONValue,
+  MCPImportResult,
+  MCPServerItem,
+  MCPTestResult,
+  MemoryItem,
+  MemoryListResponse,
+  MemorySettings,
   ModelInfo,
-  ProjectSummary,
+  NotificationSettings,
+  ProjectDetailResponse,
+  ProjectItem,
+  ProjectKnowledgeFile,
+  ProjectMemoryItem,
   RunProgress,
+  ScheduledTaskItem,
+  ScheduleRunItem,
+  SkillDetailItem,
+  SkillItem,
   ThinkingEffort,
   TraceItem,
+  UsageSummaryResponse,
   UserProfile,
   WorkspaceFileItem,
 } from '../types/xuyu';
-import { buildApiUrl, httpFetch, parseErrorResponse } from './transport';
+import { buildApiUrl, httpFetch, normalizeV2Base, parseErrorResponse } from './transport';
 
 export interface APICtx {
   baseURL: string;
@@ -109,6 +126,7 @@ function normalizeMsg(m: Partial<ChatMessage> & { id: string; role: ChatMessage[
 }
 
 export const xuyuAPI = {
+  // ==================== Auth ====================
   async login(baseURL: string, username: string, password: string): Promise<{ token: string; user: UserProfile }> {
     return jsonRequest('POST', '/auth/login', { baseURL, token: '' }, { username, password }, true);
   },
@@ -148,6 +166,7 @@ export const xuyuAPI = {
     return res.data || [];
   },
 
+  // ==================== Conversations & Runs ====================
   async listConversations(ctx: Pick<APICtx, 'baseURL' | 'token'>): Promise<Conversation[]> {
     const res = await jsonRequest<{ data: (Partial<Conversation> & { id: string })[] }>(
       'GET',
@@ -323,6 +342,7 @@ export const xuyuAPI = {
     return res.data || [];
   },
 
+  // ==================== Files & Workspace ====================
   async uploadFile(
     ctx: Pick<APICtx, 'baseURL' | 'token'>,
     file: File,
@@ -401,6 +421,7 @@ export const xuyuAPI = {
     };
   },
 
+  // ==================== Artifacts ====================
   async syncArtifactState(
     ctx: Pick<APICtx, 'baseURL' | 'token'>,
     artifactId: string,
@@ -452,6 +473,20 @@ export const xuyuAPI = {
     await jsonRequest('POST', `/artifacts/${encodeURIComponent(artifactId)}/unpromote`, ctx, {});
   },
 
+  async updateAccountArtifact(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    artifactId: string,
+    patch: { title?: string; description?: string; icon?: string },
+  ): Promise<AccountArtifact> {
+    const res = await jsonRequest<{ artifact: AccountArtifact }>(
+      'PATCH',
+      `/account-artifacts/${encodeURIComponent(artifactId)}`,
+      ctx,
+      patch,
+    );
+    return res.artifact;
+  },
+
   async exportLiveDoc(
     ctx: Pick<APICtx, 'baseURL' | 'token'>,
     artifactId: string,
@@ -484,8 +519,548 @@ export const xuyuAPI = {
     await jsonRequest('DELETE', `/account-artifacts/${encodeURIComponent(id)}`, ctx);
   },
 
-  async listProjects(ctx: Pick<APICtx, 'baseURL' | 'token'>): Promise<ProjectSummary[]> {
-    const res = await jsonRequest<{ data: ProjectSummary[] }>('GET', '/projects', ctx);
+  // ==================== Projects ====================
+  async listProjects(ctx: Pick<APICtx, 'baseURL' | 'token'>): Promise<ProjectItem[]> {
+    const res = await jsonRequest<{ data: ProjectItem[] }>('GET', '/projects', ctx);
     return res.data || [];
+  },
+
+  async getProject(ctx: Pick<APICtx, 'baseURL' | 'token'>, id: string): Promise<ProjectDetailResponse> {
+    return jsonRequest('GET', `/projects/${encodeURIComponent(id)}`, ctx);
+  },
+
+  async createProject(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    payload: { name: string; description?: string; instructions?: string; icon?: string },
+  ): Promise<ProjectItem> {
+    const res = await jsonRequest<{ project: ProjectItem }>('POST', '/projects', ctx, {
+      name: payload.name,
+      description: payload.description ?? '',
+      instructions: payload.instructions ?? '',
+      icon: payload.icon ?? 'folder',
+    });
+    return res.project;
+  },
+
+  async updateProject(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    id: string,
+    patch: {
+      name?: string;
+      description?: string;
+      instructions?: string;
+      icon?: string;
+      pinned?: boolean;
+      memory_enabled?: boolean;
+    },
+  ): Promise<ProjectItem> {
+    const res = await jsonRequest<{ project: ProjectItem }>(
+      'PATCH',
+      `/projects/${encodeURIComponent(id)}`,
+      ctx,
+      patch,
+    );
+    return res.project;
+  },
+
+  async deleteProject(ctx: Pick<APICtx, 'baseURL' | 'token'>, id: string): Promise<void> {
+    await jsonRequest('DELETE', `/projects/${encodeURIComponent(id)}`, ctx);
+  },
+
+  async addProjectFile(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    projectId: string,
+    payload: { title: string; content: string; mime?: string },
+  ): Promise<ProjectKnowledgeFile> {
+    const res = await jsonRequest<{ file: ProjectKnowledgeFile }>(
+      'POST',
+      `/projects/${encodeURIComponent(projectId)}/files`,
+      ctx,
+      { title: payload.title, content: payload.content, mime: payload.mime ?? 'text/plain' },
+    );
+    return res.file;
+  },
+
+  async deleteProjectFile(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    projectId: string,
+    fileId: string,
+  ): Promise<void> {
+    await jsonRequest(
+      'DELETE',
+      `/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(fileId)}`,
+      ctx,
+    );
+  },
+
+  async addProjectMemory(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    projectId: string,
+    content: string,
+    pinned = false,
+  ): Promise<ProjectMemoryItem> {
+    const res = await jsonRequest<{ memory: ProjectMemoryItem }>(
+      'POST',
+      `/projects/${encodeURIComponent(projectId)}/memories`,
+      ctx,
+      { content, pinned },
+    );
+    return res.memory;
+  },
+
+  async updateProjectMemory(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    projectId: string,
+    memoryId: string,
+    patch: { content?: string; pinned?: boolean },
+  ): Promise<ProjectMemoryItem> {
+    const res = await jsonRequest<{ memory: ProjectMemoryItem }>(
+      'PATCH',
+      `/projects/${encodeURIComponent(projectId)}/memories/${encodeURIComponent(memoryId)}`,
+      ctx,
+      patch,
+    );
+    return res.memory;
+  },
+
+  async deleteProjectMemory(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    projectId: string,
+    memoryId: string,
+  ): Promise<void> {
+    await jsonRequest(
+      'DELETE',
+      `/projects/${encodeURIComponent(projectId)}/memories/${encodeURIComponent(memoryId)}`,
+      ctx,
+    );
+  },
+
+  async clearProjectMemories(ctx: Pick<APICtx, 'baseURL' | 'token'>, projectId: string): Promise<void> {
+    await jsonRequest('POST', `/projects/${encodeURIComponent(projectId)}/memories/clear`, ctx, {});
+  },
+
+  // ==================== Memories ====================
+  async listMemories(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    q = '',
+    category = '',
+  ): Promise<MemoryListResponse> {
+    const params = new URLSearchParams();
+    if (q.trim()) params.set('q', q.trim());
+    if (category.trim() && category !== 'all') params.set('category', category.trim());
+    const qs = params.toString();
+    return jsonRequest('GET', qs ? `/memories?${qs}` : '/memories', ctx);
+  },
+
+  async createMemory(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    content: string,
+    category: string,
+    pinned = false,
+  ): Promise<MemoryItem> {
+    const res = await jsonRequest<{ memory: MemoryItem }>('POST', '/memories', ctx, {
+      content,
+      category,
+      pinned,
+    });
+    return res.memory;
+  },
+
+  async updateMemory(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    id: string,
+    patch: { content?: string; category?: string; pinned?: boolean },
+  ): Promise<MemoryItem> {
+    const res = await jsonRequest<{ memory: MemoryItem }>(
+      'PATCH',
+      `/memories/${encodeURIComponent(id)}`,
+      ctx,
+      patch,
+    );
+    return res.memory;
+  },
+
+  async deleteMemory(ctx: Pick<APICtx, 'baseURL' | 'token'>, id: string): Promise<void> {
+    await jsonRequest('DELETE', `/memories/${encodeURIComponent(id)}`, ctx);
+  },
+
+  async clearMemories(ctx: Pick<APICtx, 'baseURL' | 'token'>): Promise<void> {
+    await jsonRequest('DELETE', '/memories', ctx);
+  },
+
+  async updateMemorySettings(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    patch: { enabled?: boolean; auto_save?: boolean },
+  ): Promise<MemorySettings> {
+    const res = await jsonRequest<{ settings: MemorySettings }>('PATCH', '/memories/settings', ctx, patch);
+    return res.settings;
+  },
+
+  async extractMemories(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    convId?: string | null,
+    force = true,
+  ): Promise<{ ok: boolean; added?: number; updated?: number; skipped?: number; message?: string }> {
+    return jsonRequest('POST', '/memories/extract', ctx, { conv_id: convId || '', force });
+  },
+
+  // ==================== Skills ====================
+  async listSkills(ctx: Pick<APICtx, 'baseURL' | 'token'>): Promise<SkillItem[]> {
+    const res = await jsonRequest<{ data: SkillItem[] }>('GET', '/skills', ctx);
+    return res.data || [];
+  },
+
+  async getSkill(ctx: Pick<APICtx, 'baseURL' | 'token'>, name: string): Promise<SkillDetailItem> {
+    const res = await jsonRequest<{ skill: SkillDetailItem }>(
+      'GET',
+      `/skills/${encodeURIComponent(name)}`,
+      ctx,
+    );
+    return res.skill;
+  },
+
+  async toggleSkill(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    name: string,
+    enabled: boolean,
+  ): Promise<SkillDetailItem> {
+    const res = await jsonRequest<{ skill: SkillDetailItem }>(
+      'PATCH',
+      `/skills/${encodeURIComponent(name)}`,
+      ctx,
+      { enabled },
+    );
+    return res.skill;
+  },
+
+  async saveSkill(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    payload: {
+      name: string;
+      description: string;
+      content: string;
+      aliases?: string;
+      requires_full?: boolean;
+      enabled?: boolean;
+    },
+  ): Promise<{ ok: boolean; message?: string; skill?: SkillItem }> {
+    return jsonRequest('POST', '/skills', ctx, {
+      name: payload.name,
+      description: payload.description,
+      content: payload.content,
+      aliases: payload.aliases ?? '',
+      requires_full: payload.requires_full ?? false,
+      enabled: payload.enabled ?? true,
+    });
+  },
+
+  async deleteSkill(ctx: Pick<APICtx, 'baseURL' | 'token'>, name: string): Promise<void> {
+    await jsonRequest('DELETE', `/skills/${encodeURIComponent(name)}`, ctx);
+  },
+
+  // ==================== MCP ====================
+  async listMCP(ctx: Pick<APICtx, 'baseURL' | 'token'>): Promise<{ servers: MCPServerItem[]; allow_stdio: boolean }> {
+    const res = await jsonRequest<{ data: MCPServerItem[]; allow_stdio?: boolean }>('GET', '/mcp', ctx);
+    return { servers: res.data || [], allow_stdio: Boolean(res.allow_stdio) };
+  },
+
+  async createMCP(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    payload: {
+      name: string;
+      transport: string;
+      url?: string;
+      headers?: Record<string, string>;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      enabled?: boolean;
+      oauth_client_id?: string;
+      oauth_client_secret?: string;
+      oauth_scope?: string;
+    },
+  ): Promise<MCPServerItem> {
+    const res = await jsonRequest<{ server: MCPServerItem }>('POST', '/mcp', ctx, payload);
+    return res.server;
+  },
+
+  async updateMCP(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    id: string,
+    payload: {
+      name?: string;
+      transport?: string;
+      url?: string;
+      headers?: Record<string, string>;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      enabled?: boolean;
+      oauth_client_id?: string;
+      oauth_client_secret?: string;
+      oauth_scope?: string;
+    },
+  ): Promise<MCPServerItem> {
+    const res = await jsonRequest<{ server: MCPServerItem }>(
+      'PATCH',
+      `/mcp/${encodeURIComponent(id)}`,
+      ctx,
+      payload,
+    );
+    return res.server;
+  },
+
+  async deleteMCP(ctx: Pick<APICtx, 'baseURL' | 'token'>, id: string): Promise<void> {
+    await jsonRequest('DELETE', `/mcp/${encodeURIComponent(id)}`, ctx);
+  },
+
+  async importMCPJSON(ctx: Pick<APICtx, 'baseURL' | 'token'>, json: string): Promise<MCPImportResult> {
+    return jsonRequest('POST', '/mcp/import', ctx, { json });
+  },
+
+  async testMCP(ctx: Pick<APICtx, 'baseURL' | 'token'>, id: string): Promise<MCPTestResult> {
+    return jsonRequest('POST', `/mcp/${encodeURIComponent(id)}/test`, ctx, {});
+  },
+
+  async testMCPDraft(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    payload: {
+      name?: string;
+      transport: string;
+      url?: string;
+      headers?: Record<string, string>;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      enabled?: boolean;
+    },
+  ): Promise<MCPTestResult> {
+    return jsonRequest('POST', '/mcp/test', ctx, payload);
+  },
+
+  async startMCPOAuth(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    id: string,
+  ): Promise<{ authorize_url: string; redirect_uri?: string }> {
+    const publicBase = normalizeV2Base(ctx.baseURL);
+    return jsonRequest('POST', `/mcp/${encodeURIComponent(id)}/oauth/start`, ctx, {
+      public_api_base: publicBase,
+    });
+  },
+
+  async revokeMCPOAuth(ctx: Pick<APICtx, 'baseURL' | 'token'>, id: string): Promise<MCPServerItem> {
+    const res = await jsonRequest<{ server: MCPServerItem }>(
+      'POST',
+      `/mcp/${encodeURIComponent(id)}/oauth/revoke`,
+      ctx,
+      {},
+    );
+    return res.server;
+  },
+
+  // ==================== Schedules ====================
+  async listSchedules(ctx: Pick<APICtx, 'baseURL' | 'token'>): Promise<ScheduledTaskItem[]> {
+    const res = await jsonRequest<{ data: ScheduledTaskItem[] }>('GET', '/schedules', ctx);
+    return res.data || [];
+  },
+
+  async createSchedule(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    payload: {
+      name: string;
+      prompt: string;
+      schedule_kind: string;
+      time_spec: string;
+      model: string;
+      enabled?: boolean;
+    },
+  ): Promise<ScheduledTaskItem> {
+    const res = await jsonRequest<{ schedule: ScheduledTaskItem }>('POST', '/schedules', ctx, {
+      ...payload,
+      enabled: payload.enabled ?? true,
+    });
+    return res.schedule;
+  },
+
+  async updateSchedule(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    id: string,
+    patch: {
+      name?: string;
+      prompt?: string;
+      schedule_kind?: string;
+      time_spec?: string;
+      model?: string;
+      enabled?: boolean;
+    },
+  ): Promise<ScheduledTaskItem> {
+    const res = await jsonRequest<{ schedule: ScheduledTaskItem }>(
+      'PATCH',
+      `/schedules/${encodeURIComponent(id)}`,
+      ctx,
+      patch,
+    );
+    return res.schedule;
+  },
+
+  async deleteSchedule(ctx: Pick<APICtx, 'baseURL' | 'token'>, id: string): Promise<void> {
+    await jsonRequest('DELETE', `/schedules/${encodeURIComponent(id)}`, ctx);
+  },
+
+  async runScheduleNow(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    id: string,
+  ): Promise<{ ok: boolean; conv_id?: string | null }> {
+    return jsonRequest('POST', `/schedules/${encodeURIComponent(id)}/run`, ctx, {});
+  },
+
+  async listScheduleRuns(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    id: string,
+    limit = 15,
+  ): Promise<ScheduleRunItem[]> {
+    const res = await jsonRequest<{ data: ScheduleRunItem[] }>(
+      'GET',
+      `/schedules/${encodeURIComponent(id)}/runs?limit=${limit}`,
+      ctx,
+    );
+    return res.data || [];
+  },
+
+  // ==================== Cloud Browser ====================
+  async browserState(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    tabId?: string | null,
+  ): Promise<BrowserStateDTO> {
+    const qs = tabId ? `?tab_id=${encodeURIComponent(tabId)}` : '';
+    const url = buildApiUrl(ctx.baseURL, `/browser/state${qs}`);
+    const res = await httpFetch(url, { method: 'GET', headers: authHeaders(ctx), cache: 'no-store' });
+    if (res.status === 503) {
+      try {
+        return (await res.json()) as BrowserStateDTO;
+      } catch {
+        return { available: false, error: '云浏览器暂不可用。' };
+      }
+    }
+    if (!res.ok) throw await parseErrorResponse(res);
+    return (await res.json()) as BrowserStateDTO;
+  },
+
+  async browserFrame(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    tabId?: string | null,
+    lastSeq = 0,
+  ): Promise<BrowserFrameResult> {
+    const params = new URLSearchParams();
+    if (tabId) params.set('tab_id', tabId);
+    if (lastSeq > 0) params.set('seq', String(lastSeq));
+    const qs = params.toString();
+    const url = buildApiUrl(ctx.baseURL, qs ? `/browser/frame?${qs}` : '/browser/frame');
+    const headers = authHeaders(ctx, lastSeq > 0 ? { 'If-None-Match': `"cb-${lastSeq}"` } : undefined);
+    const res = await httpFetch(url, { method: 'GET', headers, cache: 'no-store' });
+    const seq = Number(res.headers.get('X-Frame-Seq') || lastSeq) || lastSeq;
+    const width = Number(res.headers.get('X-Frame-Width') || 1280) || 1280;
+    const height = Number(res.headers.get('X-Frame-Height') || 720) || 720;
+    const rawUrl = res.headers.get('X-Page-URL');
+    const rawTitle = res.headers.get('X-Page-Title');
+    const pageUrl = rawUrl ? decodeURIComponent(rawUrl) : null;
+    const pageTitle = rawTitle ? decodeURIComponent(rawTitle) : null;
+    const activeTab = res.headers.get('X-Tab-Id');
+
+    if (res.status === 304) {
+      return { notModified: true, url: pageUrl, title: pageTitle, tabId: activeTab, seq, width, height };
+    }
+    if (!res.ok) throw await parseErrorResponse(res);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return {
+      notModified: false,
+      bytes,
+      contentType: res.headers.get('Content-Type') || 'image/jpeg',
+      url: pageUrl,
+      title: pageTitle,
+      tabId: activeTab,
+      seq,
+      width,
+      height,
+    };
+  },
+
+  async browserAction(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    payload: Record<string, unknown>,
+  ): Promise<BrowserStateDTO> {
+    const url = buildApiUrl(ctx.baseURL, '/browser/action');
+    const res = await httpFetch(url, {
+      method: 'POST',
+      headers: authHeaders(ctx, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 503) {
+      try {
+        return (await res.json()) as BrowserStateDTO;
+      } catch {
+        return { available: false, error: '云浏览器暂不可用。' };
+      }
+    }
+    if (!res.ok) throw await parseErrorResponse(res);
+    return (await res.json()) as BrowserStateDTO;
+  },
+
+  // ==================== Usage & Budget ====================
+  async getUsageSummary(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    days = 30,
+  ): Promise<UsageSummaryResponse> {
+    return jsonRequest('GET', `/usage?days=${days}`, ctx);
+  },
+
+  async updateUsageBudget(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    payload: { weekly_limit_usd?: number; enforced?: boolean; modelflare_group?: string },
+  ): Promise<UsageSummaryResponse> {
+    return jsonRequest('PATCH', '/usage/budget', ctx, payload);
+  },
+
+  // ==================== Notifications (Bark) ====================
+  async getNotifications(ctx: Pick<APICtx, 'baseURL' | 'token'>): Promise<NotificationSettings> {
+    const res = await jsonRequest<{ notifications: NotificationSettings }>('GET', '/notifications', ctx);
+    return res.notifications;
+  },
+
+  async updateNotifications(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    settings: NotificationSettings,
+  ): Promise<NotificationSettings> {
+    const res = await jsonRequest<{ notifications: NotificationSettings }>('PATCH', '/notifications', ctx, settings);
+    return res.notifications;
+  },
+
+  async testNotification(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    bark_url: string,
+    bark_group: string,
+  ): Promise<{ ok: boolean; bark_url?: string }> {
+    return jsonRequest('POST', '/notifications/test', ctx, { bark_url, bark_group });
+  },
+
+  // ==================== Speech Transcription ====================
+  async transcribeAudio(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    wavBytes: Uint8Array,
+    mime = 'audio/wav',
+    hint = '',
+  ): Promise<string> {
+    const url = buildApiUrl(ctx.baseURL, '/audio/transcribe');
+    const extra: Record<string, string> = { 'Content-Type': mime };
+    const cleanHint = hint.trim().slice(0, 180);
+    if (cleanHint) extra['X-Speech-Hint'] = encodeURIComponent(cleanHint);
+    const res = await httpFetch(url, {
+      method: 'POST',
+      headers: authHeaders(ctx, extra),
+      body: wavBytes,
+    });
+    if (!res.ok) throw await parseErrorResponse(res);
+    const dto = (await res.json()) as { text?: string };
+    return (dto.text || '').trim();
   },
 };
