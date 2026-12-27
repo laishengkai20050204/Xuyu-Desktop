@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  ArrowUpCircle,
+  Copy,
+  Globe,
   Minus,
   Moon,
   PanelLeft,
@@ -9,11 +12,11 @@ import {
   Square,
   Sun,
   X,
-  Copy,
 } from 'lucide-react';
 import { isTauriRuntime } from '../api/transport';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { useUpdaterStore } from '../store/useUpdaterStore';
 import { Mascot } from './Mascot';
 
 interface TitleBarProps {
@@ -28,15 +31,24 @@ export const TitleBar: React.FC<TitleBarProps> = ({ minimal = false }) => {
   const setCommandPaletteOpen = useChatStore((s) => s.setCommandPaletteOpen);
   const activeConvId = useChatStore((s) => s.activeConvId);
   const conversations = useChatStore((s) => s.conversations);
+  const mainView = useChatStore((s) => s.mainView);
+  const openCloudBrowser = useChatStore((s) => s.openCloudBrowser);
+  const closeCloudBrowser = useChatStore((s) => s.closeCloudBrowser);
+  const openSettings = useChatStore((s) => s.openSettings);
 
+  const user = useSettingsStore((s) => s.user);
   const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
   const setAppearance = useSettingsStore((s) => s.setAppearance);
+
+  const updaterStatus = useUpdaterStore((s) => s.status);
+  const latestVersion = useUpdaterStore((s) => s.latestVersion);
+  const progressPct = useUpdaterStore((s) => s.progressPct);
 
   const [isMaximized, setIsMaximized] = useState(false);
   const inTauri = isTauriRuntime();
 
   const activeConv = conversations.find((c) => c.id === activeConvId);
-  const title = minimal ? '絮语' : activeConv?.title || '新对话';
+  const title = minimal ? '絮语' : mainView === 'browser' ? '云浏览器' : activeConv?.title || '新对话';
 
   useEffect(() => {
     if (!inTauri) return;
@@ -117,6 +129,27 @@ export const TitleBar: React.FC<TitleBarProps> = ({ minimal = false }) => {
       {/* Right Actions + Windows Window Controls */}
       <div className="flex h-full items-center">
         <div className="flex items-center gap-0.5 pr-1.5">
+          {!minimal && (updaterStatus === 'available' || updaterStatus === 'downloading' || updaterStatus === 'installing') && (
+            <button
+              type="button"
+              onClick={() => openSettings('account')}
+              title="查看更新详情"
+              className="no-drag mr-1 flex h-6.5 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--accent)',
+                color: 'var(--on-accent)',
+              }}
+            >
+              <ArrowUpCircle className="h-3 w-3" />
+              <span>
+                {updaterStatus === 'downloading'
+                  ? `更新中 ${progressPct}%`
+                  : updaterStatus === 'installing'
+                    ? '正在安装…'
+                    : `更新 v${latestVersion || ''}`}
+              </span>
+            </button>
+          )}
           {!minimal && (
             <>
               <button
@@ -129,18 +162,34 @@ export const TitleBar: React.FC<TitleBarProps> = ({ minimal = false }) => {
                 <Search className="h-[13.5px] w-[13.5px]" />
                 <span className="hidden sm:inline font-mono text-[10.5px] opacity-70">Ctrl K</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setRightPanelOpen(!rightPanelOpen)}
-                title={rightPanelOpen ? '关闭右侧工作台' : '打开右侧工作台'}
-                className="no-drag flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--surface-subtle)]"
-                style={{
-                  color: rightPanelOpen ? 'var(--ink)' : 'var(--secondary-ink)',
-                  backgroundColor: rightPanelOpen ? 'var(--surface-subtle)' : undefined,
-                }}
-              >
-                <PanelRight className="h-[15px] w-[15px]" />
-              </button>
+              {user?.tools_mode === 'full' && (
+                <button
+                  type="button"
+                  onClick={() => (mainView === 'browser' ? closeCloudBrowser() : openCloudBrowser())}
+                  title={mainView === 'browser' ? '返回对话' : '打开云浏览器'}
+                  className="no-drag flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--surface-subtle)]"
+                  style={{
+                    color: mainView === 'browser' ? 'var(--ink)' : 'var(--secondary-ink)',
+                    backgroundColor: mainView === 'browser' ? 'var(--surface-subtle)' : undefined,
+                  }}
+                >
+                  <Globe className="h-[15px] w-[15px]" />
+                </button>
+              )}
+              {mainView !== 'browser' && (
+                <button
+                  type="button"
+                  onClick={() => setRightPanelOpen(!rightPanelOpen)}
+                  title={rightPanelOpen ? '关闭右侧工作台' : '打开右侧工作台'}
+                  className="no-drag flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--surface-subtle)]"
+                  style={{
+                    color: rightPanelOpen ? 'var(--ink)' : 'var(--secondary-ink)',
+                    backgroundColor: rightPanelOpen ? 'var(--surface-subtle)' : undefined,
+                  }}
+                >
+                  <PanelRight className="h-[15px] w-[15px]" />
+                </button>
+              )}
             </>
           )}
           <button

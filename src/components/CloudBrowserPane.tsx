@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  ChevronLeft,
   Globe,
   Loader2,
   Plus,
@@ -10,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { xuyuAPI } from '../api/xuyu';
+import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import type { BrowserTabItem } from '../types/xuyu';
 
@@ -19,6 +21,7 @@ export const CloudBrowserPane: React.FC = () => {
   const baseURL = useSettingsStore((s) => s.baseURL);
   const token = useSettingsStore((s) => s.token);
   const user = useSettingsStore((s) => s.user);
+  const closeCloudBrowser = useChatStore((s) => s.closeCloudBrowser);
 
   const [tabs, setTabs] = useState<BrowserTabItem[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -167,26 +170,37 @@ export const CloudBrowserPane: React.FC = () => {
   };
 
   return (
-    <div className="flex h-full flex-col">
-      {/* Tab Strip */}
+    <main className="flex min-w-0 flex-1 flex-col" style={{ backgroundColor: 'var(--bg)' }}>
+      {/* Tab Strip with Back-to-Chat */}
       <div
-        className="flex h-8.5 shrink-0 items-center gap-1 overflow-x-auto border-b px-2"
+        className="flex h-10 shrink-0 items-center gap-1.5 overflow-x-auto border-b px-3"
         style={{ borderColor: 'var(--hairline)', backgroundColor: 'var(--sidebar)' }}
       >
+        <button
+          type="button"
+          onClick={closeCloudBrowser}
+          className="mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[12px] font-medium transition-colors hover:bg-[var(--surface-subtle)]"
+          style={{ borderColor: 'var(--hairline)', color: 'var(--ink)', backgroundColor: 'var(--surface)' }}
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+          <span>返回对话</span>
+        </button>
+
         {tabs.map((tab) => {
           const active = tab.id === activeTabId;
           return (
             <div
               key={tab.id}
               onClick={() => void perform({ action: 'select_tab', target_tab_id: tab.id })}
-              className="group flex h-6.5 max-w-[140px] shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-[11.5px]"
+              className="group flex h-7 max-w-[200px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[12px]"
               style={{
                 backgroundColor: active ? 'var(--surface)' : 'transparent',
                 color: active ? 'var(--ink)' : 'var(--secondary-ink)',
                 border: active ? '1px solid var(--hairline)' : '1px solid transparent',
               }}
             >
-              <span className="truncate flex-1">{tab.title || tab.url || '新标签'}</span>
+              <Globe className="h-3 w-3 shrink-0 opacity-60" />
+              <span className="truncate flex-1">{tab.title || tab.url || '新标签页'}</span>
               <button
                 type="button"
                 onClick={(e) => {
@@ -204,7 +218,7 @@ export const CloudBrowserPane: React.FC = () => {
           type="button"
           onClick={() => void perform({ action: 'new_tab', url: 'about:blank' })}
           title="新建标签页"
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-[var(--surface-subtle)]"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-[var(--surface-subtle)]"
           style={{ color: 'var(--secondary-ink)' }}
         >
           <Plus className="h-3.5 w-3.5" />
@@ -213,29 +227,32 @@ export const CloudBrowserPane: React.FC = () => {
 
       {/* Address & Nav Bar */}
       <div
-        className="flex h-9.5 shrink-0 items-center gap-1 border-b px-2"
+        className="flex h-11 shrink-0 items-center gap-1.5 border-b px-3"
         style={{ borderColor: 'var(--hairline)', backgroundColor: 'var(--surface)' }}
       >
         <button
           type="button"
           onClick={() => void perform({ action: 'back' })}
-          className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--surface-subtle)]"
+          title="后退"
+          className="flex h-7.5 w-7.5 items-center justify-center rounded-md hover:bg-[var(--surface-subtle)]"
           style={{ color: 'var(--secondary-ink)' }}
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="h-4 w-4" />
         </button>
         <button
           type="button"
           onClick={() => void perform({ action: 'forward' })}
-          className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--surface-subtle)]"
+          title="前进"
+          className="flex h-7.5 w-7.5 items-center justify-center rounded-md hover:bg-[var(--surface-subtle)]"
           style={{ color: 'var(--secondary-ink)' }}
         >
-          <ArrowRight className="h-3.5 w-3.5" />
+          <ArrowRight className="h-4 w-4" />
         </button>
         <button
           type="button"
           onClick={() => void perform({ action: 'reload' })}
-          className="flex h-7 w-7 items-center justify-center rounded hover:bg-[var(--surface-subtle)]"
+          title="刷新"
+          className="flex h-7.5 w-7.5 items-center justify-center rounded-md hover:bg-[var(--surface-subtle)]"
           style={{ color: 'var(--secondary-ink)' }}
         >
           <RotateCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
@@ -250,22 +267,32 @@ export const CloudBrowserPane: React.FC = () => {
             }
           }}
           placeholder="输入网址并回车…"
-          className="h-7 min-w-0 flex-1 rounded-md border px-2 font-mono-code text-[11.5px] outline-none focus:border-[var(--border-focus)]"
+          className="h-8 min-w-0 flex-1 rounded-lg border px-3 font-mono-code text-[12.5px] outline-none focus:border-[var(--border-focus)]"
           style={{
             backgroundColor: 'var(--bg)',
             color: 'var(--ink)',
             borderColor: 'var(--hairline)',
           }}
         />
+        <span
+          className="ml-1 hidden sm:inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px]"
+          style={{
+            backgroundColor: available ? 'var(--success-soft)' : 'var(--destructive-soft)',
+            color: available ? 'var(--success)' : 'var(--destructive)',
+          }}
+        >
+          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'currentColor' }} />
+          {available ? '已连接' : '未连接'}
+        </span>
       </div>
 
       {/* Live Canvas */}
       <div
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-1"
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3"
         style={{ backgroundColor: 'var(--code-block)' }}
       >
         {!available && error ? (
-          <div className="px-6 text-center text-[12.5px]" style={{ color: 'var(--destructive)' }}>
+          <div className="px-6 text-center text-[13px]" style={{ color: 'var(--destructive)' }}>
             {error}
           </div>
         ) : frameUrl ? (
@@ -275,11 +302,11 @@ export const CloudBrowserPane: React.FC = () => {
             alt="Cloud Browser"
             onClick={handleCanvasClick}
             onWheel={handleWheel}
-            className="max-h-full max-w-full cursor-crosshair rounded border object-contain select-none"
+            className="max-h-full max-w-full cursor-crosshair rounded-lg border object-contain select-none shadow-sm"
             style={{ borderColor: 'var(--hairline)' }}
           />
         ) : (
-          <div className="flex items-center gap-2 text-[12.5px]" style={{ color: 'var(--tertiary-ink)' }}>
+          <div className="flex items-center gap-2 text-[13px]" style={{ color: 'var(--tertiary-ink)' }}>
             <Loader2 className="h-4 w-4 animate-spin" />
             正在连接云浏览器画面…
           </div>
@@ -287,8 +314,11 @@ export const CloudBrowserPane: React.FC = () => {
       </div>
 
       {/* Remote Text Input & Special Keys */}
-      <div className="shrink-0 space-y-1.5 border-t p-2" style={{ borderColor: 'var(--hairline)' }}>
-        <div className="flex items-center gap-1.5">
+      <div
+        className="flex shrink-0 flex-wrap items-center gap-2 border-t px-3 py-2.5"
+        style={{ borderColor: 'var(--hairline)', backgroundColor: 'var(--surface)' }}
+      >
+        <div className="flex min-w-[240px] flex-1 items-center gap-1.5">
           <input
             value={typeText}
             onChange={(e) => setTypeText(e.target.value)}
@@ -299,8 +329,8 @@ export const CloudBrowserPane: React.FC = () => {
                 void perform({ action: 'text', text: txt, submit: true });
               }
             }}
-            placeholder="向远程页面输入文字…"
-            className="h-7.5 flex-1 rounded-md border px-2.5 text-[12px] outline-none focus:border-[var(--border-focus)]"
+            placeholder="向远程页面输入文字并按 Enter 提交…"
+            className="h-8 flex-1 rounded-lg border px-3 text-[12.5px] outline-none focus:border-[var(--border-focus)]"
             style={{
               backgroundColor: 'var(--bg)',
               color: 'var(--ink)',
@@ -315,10 +345,10 @@ export const CloudBrowserPane: React.FC = () => {
               setTypeText('');
               void perform({ action: 'text', text: txt, submit: false });
             }}
-            className="flex h-7.5 items-center gap-1 rounded-md px-2.5 text-[11.5px] font-medium disabled:opacity-35"
+            className="flex h-8 items-center gap-1 rounded-lg px-3 text-[12px] font-medium disabled:opacity-35"
             style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
           >
-            <Send className="h-3 w-3" />
+            <Send className="h-3.5 w-3.5" />
             输入
           </button>
         </div>
@@ -328,7 +358,7 @@ export const CloudBrowserPane: React.FC = () => {
               key={k}
               type="button"
               onClick={() => void perform({ action: 'key', key: k })}
-              className="rounded border px-2 py-0.5 font-mono text-[10.5px] transition-colors hover:bg-[var(--surface-subtle)]"
+              className="rounded-md border px-2 py-1 font-mono text-[11px] transition-colors hover:bg-[var(--surface-subtle)]"
               style={{ borderColor: 'var(--hairline)', color: 'var(--secondary-ink)' }}
             >
               {k}
@@ -336,6 +366,6 @@ export const CloudBrowserPane: React.FC = () => {
           ))}
         </div>
       </div>
-    </div>
+    </main>
   );
 };

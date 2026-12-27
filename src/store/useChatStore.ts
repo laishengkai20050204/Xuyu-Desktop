@@ -14,6 +14,7 @@ import type {
   Conversation,
   FileAttachment,
   JSONValue,
+  MainView,
   PendingUpload,
   PreviewTarget,
   ProjectItem,
@@ -105,6 +106,7 @@ interface ChatState {
   setDraftQuote: (q: string) => void;
 
   // UI panels & modals
+  mainView: MainView;
   sidebarOpen: boolean;
   rightPanelOpen: boolean;
   rightPanelTab: RightPanelTab;
@@ -123,6 +125,8 @@ interface ChatState {
   sideMessagesByParent: Record<string, ChatMessage[]>;
 
   // Actions
+  openCloudBrowser: () => void;
+  closeCloudBrowser: () => void;
   setSidebarOpen: (open: boolean) => void;
   setRightPanelOpen: (open: boolean) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
@@ -334,6 +338,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     draftQuote: '',
     setDraftQuote: (draftQuote) => set({ draftQuote }),
 
+    mainView: 'chat',
     sidebarOpen: true,
     rightPanelOpen: false,
     rightPanelTab: 'preview',
@@ -350,6 +355,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     sideConvIdByParent: {},
     sideMessagesByParent: {},
 
+    openCloudBrowser: () => set({ mainView: 'browser' }),
+    closeCloudBrowser: () => set({ mainView: 'chat' }),
     setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
     setRightPanelOpen: (rightPanelOpen) => set({ rightPanelOpen }),
     setRightPanelTab: (rightPanelTab) => set({ rightPanelTab, rightPanelOpen: true }),
@@ -416,6 +423,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         pendingUploads: [],
         referencedArtifactIds: [],
         draftQuote: '',
+        mainView: 'chat',
         rightPanelOpen: false,
         projectsOpen: false,
         previewTarget: null,
@@ -488,7 +496,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     selectConversation: async (convId) => {
-      set({ activeConvId: convId, loadingConvId: convId, errorBanner: null });
+      set({ mainView: 'chat', activeConvId: convId, loadingConvId: convId, errorBanner: null });
       const ctx = useSettingsStore.getState().getAPICtx();
       try {
         const conv = await xuyuAPI.getConversation(ctx, convId);
@@ -518,6 +526,7 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     startNewConversation: (projectId) => {
       set({
+        mainView: 'chat',
         activeConvId: null,
         errorBanner: null,
         selectedProjectId: projectId !== undefined ? projectId : get().selectedProjectId,

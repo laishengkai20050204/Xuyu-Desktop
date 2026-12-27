@@ -4,6 +4,7 @@ import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { isTauriRuntime } from './api/transport';
 import { AuthScreen } from './components/AuthScreen';
 import { ChatView } from './components/ChatView';
+import { CloudBrowserPane } from './components/CloudBrowserPane';
 import { CommandPalette } from './components/CommandPalette';
 import { ProjectsModal } from './components/ProjectsModal';
 import { RightPanel } from './components/RightPanel';
@@ -12,6 +13,7 @@ import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
 import { useChatStore } from './store/useChatStore';
 import { useSettingsStore } from './store/useSettingsStore';
+import { useUpdaterStore } from './store/useUpdaterStore';
 
 const ToastBanner: React.FC = () => {
   const toast = useChatStore((s) => s.toast);
@@ -73,9 +75,12 @@ export const App: React.FC = () => {
   const token = useSettingsStore((s) => s.token);
   const syncResolvedTheme = useSettingsStore((s) => s.syncResolvedTheme);
   const connect = useChatStore((s) => s.connect);
+  const mainView = useChatStore((s) => s.mainView);
   const setCommandPaletteOpen = useChatStore((s) => s.setCommandPaletteOpen);
   const setSidebarOpen = useChatStore((s) => s.setSidebarOpen);
   const startNewConversation = useChatStore((s) => s.startNewConversation);
+  const initVersion = useUpdaterStore((s) => s.initVersion);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
 
   // Sync system theme preference
   useEffect(() => {
@@ -85,6 +90,16 @@ export const App: React.FC = () => {
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, [syncResolvedTheme]);
+
+  // Initialize version & silent auto-update check on startup
+  useEffect(() => {
+    void initVersion();
+    if (!isTauriRuntime()) return;
+    const t = window.setTimeout(() => {
+      void checkForUpdates(true);
+    }, 4000);
+    return () => window.clearTimeout(t);
+  }, [initVersion, checkForUpdates]);
 
   // Connect backend when authenticated
   useEffect(() => {
@@ -152,8 +167,8 @@ export const App: React.FC = () => {
       <ToastBanner />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
-        <ChatView />
-        <RightPanel />
+        {mainView === 'browser' ? <CloudBrowserPane /> : <ChatView />}
+        {mainView !== 'browser' && <RightPanel />}
       </div>
       <CommandPalette />
       <ProjectsModal />

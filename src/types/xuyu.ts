@@ -638,7 +638,9 @@ export interface PendingUpload {
   error?: string;
 }
 
-export type RightPanelTab = 'preview' | 'workspace' | 'sidechat' | 'subagents' | 'browser';
+export type RightPanelTab = 'preview' | 'workspace' | 'sidechat' | 'subagents';
+
+export type MainView = 'chat' | 'browser';
 
 export type SettingsTab =
   | 'account'

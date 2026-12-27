@@ -5,7 +5,6 @@ import {
   Eye,
   File as FileIcon,
   FolderOpen,
-  Globe,
   Loader2,
   MessageSquare,
   RefreshCw,
@@ -33,7 +32,6 @@ import {
   type WorkspaceFileItem,
 } from '../types/xuyu';
 import { formatBytes } from '../utils/format';
-import { CloudBrowserPane } from './CloudBrowserPane';
 import { LiveDocReader } from './LiveDocReader';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MessageBubble } from './MessageBubble';
@@ -483,7 +481,6 @@ export const RightPanel: React.FC = () => {
     { id: 'workspace', label: '文件', icon: <FolderOpen className="h-3.5 w-3.5" /> },
     { id: 'sidechat', label: '临时', icon: <MessageSquare className="h-3.5 w-3.5" /> },
     { id: 'subagents', label: '子代理', icon: <Users className="h-3.5 w-3.5" />, dot: subRunning },
-    { id: 'browser', label: '浏览器', icon: <Globe className="h-3.5 w-3.5" /> },
   ];
 
   return (
@@ -549,7 +546,6 @@ export const RightPanel: React.FC = () => {
         {rightPanelTab === 'workspace' && <WorkspacePane />}
         {rightPanelTab === 'sidechat' && <SideChatPane />}
         {rightPanelTab === 'subagents' && <SubagentsPane />}
-        {rightPanelTab === 'browser' && <CloudBrowserPane />}
       </div>
     </aside>
   );

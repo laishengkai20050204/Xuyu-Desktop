@@ -30,6 +30,7 @@ export const CommandPalette: React.FC = () => {
   const startNewConversation = useChatStore((s) => s.startNewConversation);
   const openSettings = useChatStore((s) => s.openSettings);
   const openProjects = useChatStore((s) => s.openProjects);
+  const openCloudBrowser = useChatStore((s) => s.openCloudBrowser);
   const setRightPanelTab = useChatStore((s) => s.setRightPanelTab);
 
   const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
@@ -128,7 +129,7 @@ export const CommandPalette: React.FC = () => {
               </div>
               <PaletteAction icon={<Plus className="h-4 w-4" />} label="新建对话" shortcut="Ctrl N" onClick={() => closeAnd(startNewConversation)} />
               <PaletteAction icon={<FolderOpen className="h-4 w-4" />} label="打开项目空间" onClick={() => closeAnd(openProjects)} />
-              <PaletteAction icon={<Globe className="h-4 w-4" />} label="打开云浏览器" onClick={() => closeAnd(() => setRightPanelTab('browser'))} />
+              <PaletteAction icon={<Globe className="h-4 w-4" />} label="打开云浏览器" onClick={() => closeAnd(openCloudBrowser)} />
               <PaletteAction icon={<Users className="h-4 w-4" />} label="查看子代理监控" onClick={() => closeAnd(() => setRightPanelTab('subagents'))} />
               <PaletteAction icon={<Brain className="h-4 w-4" />} label="长期记忆管理" onClick={() => closeAnd(() => openSettings('memories'))} />
               <PaletteAction icon={<BookOpen className="h-4 w-4" />} label="技能库（Skills）" onClick={() => closeAnd(() => openSettings('skills'))} />

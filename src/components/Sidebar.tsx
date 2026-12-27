@@ -3,6 +3,7 @@ import {
   Check,
   FolderOpen,
   FolderPlus,
+  Globe,
   Layers,
   Pencil,
   Pin,
@@ -40,6 +41,9 @@ export const Sidebar: React.FC = () => {
   const setCommandPaletteOpen = useChatStore((s) => s.setCommandPaletteOpen);
   const openSettings = useChatStore((s) => s.openSettings);
   const openProjects = useChatStore((s) => s.openProjects);
+  const mainView = useChatStore((s) => s.mainView);
+  const openCloudBrowser = useChatStore((s) => s.openCloudBrowser);
+  const closeCloudBrowser = useChatStore((s) => s.closeCloudBrowser);
 
   const user = useSettingsStore((s) => s.user);
 
@@ -368,8 +372,23 @@ export const Sidebar: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom Account Artifacts & Profile */}
+      {/* Bottom Cloud Browser, Account Artifacts & Profile */}
       <div className="border-t p-2" style={{ borderColor: 'var(--hairline)' }}>
+        {user?.tools_mode === 'full' && (
+          <button
+            type="button"
+            onClick={() => (mainView === 'browser' ? closeCloudBrowser() : openCloudBrowser())}
+            className="mb-1 flex h-8.5 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] transition-colors hover:bg-[var(--sidebar-active)]"
+            style={{
+              backgroundColor: mainView === 'browser' ? 'var(--sidebar-active)' : 'transparent',
+              color: mainView === 'browser' ? 'var(--ink)' : 'var(--secondary-ink)',
+            }}
+          >
+            <Globe className="h-4 w-4" />
+            <span className="flex-1 text-left">云浏览器</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => openSettings('artifacts')}

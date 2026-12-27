@@ -28,6 +28,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
@@ -46,6 +47,15 @@
     "deep-link": {
       "desktop": {
         "schemes": ["xuyu"]
+      }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE2NjQyQjc0QjVDNTcxOTQKUldTVWNjVzFkQ3RrRnFCMDdMYkFHb0tBTk9MR0k0d0pEeFBzTlAyUEowSHVzb2tmaS85Z3piWi8K",
+      "endpoints": [
+        "https://github.com/laishengkai20050204/Xuyu-Desktop/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

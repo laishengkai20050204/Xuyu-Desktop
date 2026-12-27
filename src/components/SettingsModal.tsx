@@ -6,14 +6,17 @@ import {
   Brain,
   Check,
   Clock,
+  Download,
   ExternalLink,
   Layers,
+  Loader2,
   LogOut,
   Monitor,
   Moon,
   Palette,
   Pencil,
   Plug,
+  RefreshCw,
   Sun,
   Trash2,
   User,
@@ -23,6 +26,7 @@ import { DEFAULT_SERVER } from '../api/transport';
 import { xuyuAPI } from '../api/xuyu';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { useUpdaterStore } from '../store/useUpdaterStore';
 import {
   userAvatarLetter,
   userBadgeText,
@@ -59,6 +63,15 @@ export const SettingsModal: React.FC = () => {
   const logout = useSettingsStore((s) => s.logout);
   const updateUser = useSettingsStore((s) => s.updateUser);
   const getAPICtx = useSettingsStore((s) => s.getAPICtx);
+
+  const currentVersion = useUpdaterStore((s) => s.currentVersion);
+  const updStatus = useUpdaterStore((s) => s.status);
+  const latestVersion = useUpdaterStore((s) => s.latestVersion);
+  const releaseNotes = useUpdaterStore((s) => s.releaseNotes);
+  const progressPct = useUpdaterStore((s) => s.progressPct);
+  const updError = useUpdaterStore((s) => s.error);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
+  const downloadAndInstall = useUpdaterStore((s) => s.downloadAndInstall);
 
   const [oldPw, setOldPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -206,6 +219,88 @@ export const SettingsModal: React.FC = () => {
                     <LogOut className="h-3.5 w-3.5" />
                     退出登录
                   </button>
+                </div>
+
+                {/* Version & Auto-Update Card */}
+                <div
+                  className="space-y-3 rounded-xl border p-4"
+                  style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--hairline)' }}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[13px] font-medium" style={{ color: 'var(--ink)' }}>
+                        软件版本与自动更新
+                      </div>
+                      <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--secondary-ink)' }}>
+                        当前版本：v{currentVersion}
+                        {updStatus === 'up-to-date' && ' · 已是最新版本'}
+                        {updStatus === 'available' && latestVersion && ` · 发现新版本 v${latestVersion}`}
+                        {updStatus === 'installing' && ' · 正在安装并准备重启…'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {updStatus === 'available' ? (
+                        <button
+                          type="button"
+                          onClick={() => void downloadAndInstall()}
+                          className="flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-opacity hover:opacity-90"
+                          style={{ backgroundColor: 'var(--accent)', color: 'var(--on-accent)' }}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          下载并重启更新
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={updStatus === 'checking' || updStatus === 'downloading' || updStatus === 'installing'}
+                          onClick={() => void checkForUpdates(false)}
+                          className="flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[12px] font-medium transition-colors hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                          style={{ borderColor: 'var(--hairline)', color: 'var(--ink)' }}
+                        >
+                          {updStatus === 'checking' || updStatus === 'downloading' || updStatus === 'installing' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          )}
+                          {updStatus === 'checking'
+                            ? '检查中…'
+                            : updStatus === 'downloading'
+                              ? `下载中 ${progressPct}%`
+                              : updStatus === 'installing'
+                                ? '安装中…'
+                                : '检查更新'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {updStatus === 'downloading' && (
+                    <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--surface-subtle)' }}>
+                      <div
+                        className="h-full rounded-full transition-all duration-200"
+                        style={{ width: `${progressPct}%`, backgroundColor: 'var(--accent)' }}
+                      />
+                    </div>
+                  )}
+
+                  {updStatus === 'available' && releaseNotes && (
+                    <div
+                      className="rounded-lg border px-3 py-2 text-[11.5px] leading-relaxed whitespace-pre-wrap"
+                      style={{
+                        backgroundColor: 'var(--surface)',
+                        borderColor: 'var(--hairline)',
+                        color: 'var(--secondary-ink)',
+                      }}
+                    >
+                      {releaseNotes}
+                    </div>
+                  )}
+
+                  {updStatus === 'error' && updError && (
+                    <div className="text-[11.5px] break-all" style={{ color: 'var(--destructive)' }}>
+                      {updError}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-2">
