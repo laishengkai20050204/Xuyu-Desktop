@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import {
   isPermissionGranted,
   requestPermission,
@@ -5,8 +6,9 @@ import {
 } from '@tauri-apps/plugin-notification';
 import { create } from 'zustand';
 import { clearFileCache } from '../api/fileCache';
-import { isTauriRuntime } from '../api/transport';
+import { formatError, isTauriRuntime } from '../api/transport';
 import { xuyuAPI } from '../api/xuyu';
+import { formatBytes } from '../utils/format';
 import type {
   AccountArtifact,
   ArtifactCard,
@@ -37,6 +39,16 @@ export interface ToastMessage {
   id: number;
   type: 'info' | 'success' | 'error';
   text: string;
+}
+
+export const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
+
+interface LocalFileStatDTO {
+  path: string;
+  name: string;
+  size: number;
+  is_dir: boolean;
+  mime: string;
 }
 
 const activePolls = new Map<string, ActivePoll>();
@@ -195,6 +207,7 @@ interface ChatState {
   startNewConversation: (projectId?: string | null) => void;
 
   addPendingFiles: (files: File[]) => Promise<void>;
+  addPendingPaths: (paths: string[]) => Promise<string[]>;
   removePendingUpload: (id: string) => void;
   clearPendingUploads: () => void;
 
@@ -594,6 +607,13 @@ export const useChatStore = create<ChatState>((set, get) => {
       const ctx = useSettingsStore.getState().getAPICtx();
       const convId = get().activeConvId;
       for (const file of files) {
+        if (file.size > MAX_UPLOAD_BYTES) {
+          get().showToast(
+            `「${file.name}」超过 500 MB 上传限制（${formatBytes(file.size)}）`,
+            'error',
+          );
+          continue;
+        }
         const id = makeUUID();
         const isImage = file.type.startsWith('image/');
         const previewUrl = isImage ? URL.createObjectURL(file) : undefined;
@@ -611,13 +631,111 @@ export const useChatStore = create<ChatState>((set, get) => {
             ),
           }));
         } catch (e) {
+          const errMsg = formatError(e, '上传失败');
           set((s) => ({
             pendingUploads: s.pendingUploads.map((u) =>
-              u.id === id ? { ...u, status: 'failed', error: (e as Error).message } : u,
+              u.id === id ? { ...u, status: 'failed', error: errMsg } : u,
             ),
           }));
+          get().showToast(`上传「${file.name}」失败：${errMsg}`, 'error');
         }
       }
+    },
+
+    addPendingPaths: async (paths) => {
+      if (!isTauriRuntime() || paths.length === 0) return [];
+      const ctx = useSettingsStore.getState().getAPICtx();
+      const activeConvId = get().activeConvId;
+      const activeConv = activeConvId
+        ? get().conversations.find((c) => c.id === activeConvId)
+        : undefined;
+      const isLocalMode = activeConv
+        ? activeConv.execution_mode === 'local'
+        : get().draftExecutionMode === 'local';
+      const pathsToInsert: string[] = [];
+
+      for (const rawPath of paths) {
+        const clean = (rawPath || '').trim();
+        if (!clean) continue;
+        let stat: LocalFileStatDTO;
+        try {
+          stat = await invoke<LocalFileStatDTO>('stat_local_file', { path: clean });
+        } catch (e) {
+          get().showToast(formatError(e, `无法读取文件：${clean}`), 'error');
+          continue;
+        }
+
+        if (stat.is_dir) {
+          if (isLocalMode) {
+            if (!activeConvId) {
+              get().setDraftLocalCwd(stat.path);
+              get().showToast(`已设为本机工作目录：${stat.name}`, 'success');
+            } else {
+              pathsToInsert.push(stat.path);
+              get().showToast(`已附带本机文件夹路径：${stat.name}`, 'info');
+            }
+          } else {
+            get().showToast(`暂不支持直接上传文件夹「${stat.name}」`, 'info');
+          }
+          continue;
+        }
+
+        if (stat.size > MAX_UPLOAD_BYTES) {
+          if (isLocalMode) {
+            pathsToInsert.push(stat.path);
+            get().showToast(
+              `「${stat.name}」超过 500 MB，已直接附带本机路径`,
+              'info',
+            );
+          } else {
+            get().showToast(
+              `「${stat.name}」超过 500 MB 上传限制（${formatBytes(stat.size)}）`,
+              'error',
+            );
+          }
+          continue;
+        }
+
+        const id = makeUUID();
+        const isImage = stat.mime.startsWith('image/');
+        set((s) => ({
+          pendingUploads: [
+            ...s.pendingUploads,
+            { id, filename: stat.name, size: stat.size, isImage, status: 'uploading' },
+          ],
+        }));
+
+        try {
+          const rawBytes = await invoke<ArrayBuffer>('read_local_file_bytes', { path: stat.path });
+          const file = new File([rawBytes], stat.name, {
+            type: stat.mime || 'application/octet-stream',
+          });
+          if (isImage) {
+            const previewUrl = URL.createObjectURL(file);
+            set((s) => ({
+              pendingUploads: s.pendingUploads.map((u) =>
+                u.id === id ? { ...u, previewUrl } : u,
+              ),
+            }));
+          }
+          const uploaded = await xuyuAPI.uploadFile(ctx, file, activeConvId);
+          set((s) => ({
+            pendingUploads: s.pendingUploads.map((u) =>
+              u.id === id ? { ...u, status: 'ready', file: uploaded } : u,
+            ),
+          }));
+        } catch (e) {
+          const errMsg = formatError(e, '上传失败');
+          set((s) => ({
+            pendingUploads: s.pendingUploads.map((u) =>
+              u.id === id ? { ...u, status: 'failed', error: errMsg } : u,
+            ),
+          }));
+          get().showToast(`上传「${stat.name}」失败：${errMsg}`, 'error');
+        }
+      }
+
+      return pathsToInsert;
     },
 
     removePendingUpload: (id) =>

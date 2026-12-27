@@ -16,7 +16,9 @@ pub fn run() {
             local_tools::run_local_tool,
             local_tools::read_local_file_preview,
             local_tools::list_local_dir,
-            local_tools::reveal_local_path
+            local_tools::reveal_local_path,
+            local_tools::stat_local_file,
+            local_tools::read_local_file_bytes
         ])
         .run(tauri::generate_context!())
         .expect("error while running Xuyu Desktop");

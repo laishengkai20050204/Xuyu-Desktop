@@ -70,8 +70,16 @@ export async function parseErrorResponse(res: Response): Promise<APIError> {
   } catch {
     // ignore json parse error
   }
+  if (!message && res.status === 413) {
+    message = '文件太大，超过服务器上传限制（最大 500 MB）。';
+  }
   if (!message) {
-    message = text ? `请求失败（HTTP ${res.status}）：${text.slice(0, 200)}` : `请求失败（HTTP ${res.status}）`;
+    const cleanText = text.trim().startsWith('<')
+      ? text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+      : text.trim();
+    message = cleanText
+      ? `请求失败（HTTP ${res.status}）：${cleanText.slice(0, 200)}`
+      : `请求失败（HTTP ${res.status}）`;
   }
   return new APIError(res.status, message);
 }

@@ -23,6 +23,8 @@ import { formatBytes } from '../utils/format';
 interface ComposerProps {
   externalDraft?: string | null;
   onExternalDraftConsumed?: () => void;
+  externalAppend?: string | null;
+  onExternalAppendConsumed?: () => void;
   activeRunId?: string | null;
 }
 
@@ -35,6 +37,8 @@ const EFFORTS: { id: ThinkingEffort; label: string; icon: React.ReactNode }[] = 
 export const Composer: React.FC<ComposerProps> = ({
   externalDraft,
   onExternalDraftConsumed,
+  externalAppend,
+  onExternalAppendConsumed,
   activeRunId,
 }) => {
   const models = useSettingsStore((s) => s.models);
@@ -74,6 +78,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const artMenuRef = useRef<HTMLDivElement | null>(null);
+  const dragDepthRef = useRef(0);
 
   useEffect(() => {
     if (externalDraft) {
@@ -82,6 +87,14 @@ export const Composer: React.FC<ComposerProps> = ({
       textareaRef.current?.focus();
     }
   }, [externalDraft, onExternalDraftConsumed]);
+
+  useEffect(() => {
+    if (externalAppend) {
+      setText((prev) => (prev.trim() ? `${prev}\n${externalAppend}` : externalAppend));
+      onExternalAppendConsumed?.();
+      textareaRef.current?.focus();
+    }
+  }, [externalAppend, onExternalAppendConsumed]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -218,8 +231,21 @@ export const Composer: React.FC<ComposerProps> = ({
     if (files.length > 0) void addPendingFiles(files);
   };
 
+  const handleDragEnter = (e: React.DragEvent) => {
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragging(false);
+  };
+
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    dragDepthRef.current = 0;
     setDragging(false);
     const files = Array.from(e.dataTransfer.files || []);
     if (files.length > 0) void addPendingFiles(files);
@@ -228,11 +254,12 @@ export const Composer: React.FC<ComposerProps> = ({
   return (
     <div
       className="relative mx-auto w-full max-w-[820px] px-5 pb-4 pt-2"
+      onDragEnter={handleDragEnter}
       onDragOver={(e) => {
         e.preventDefault();
-        setDragging(true);
+        if (!dragging) setDragging(true);
       }}
-      onDragLeave={() => setDragging(false)}
+      onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       {dragging && (
@@ -299,6 +326,7 @@ export const Composer: React.FC<ComposerProps> = ({
             {pendingUploads.map((u) => (
               <div
                 key={u.id}
+                title={u.status === 'failed' ? u.error || '上传失败' : u.filename}
                 className="flex items-center gap-2 rounded-lg border px-2 py-1 text-[12px]"
                 style={{
                   backgroundColor: 'var(--surface-subtle)',

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { AlertCircle, ArrowDown, ChevronDown, Cloud, FolderOpen, Laptop, Loader2, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ChevronDown, Cloud, FolderOpen, Laptop, Loader2, Upload, X } from 'lucide-react';
 import { isTauriRuntime } from '../api/transport';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -32,11 +33,54 @@ export const ChatView: React.FC = () => {
   const recentLocalDirs = useChatStore((s) => s.recentLocalDirs);
   const localBridgeConnected = useChatStore((s) => s.localBridgeConnected);
   const localHomeDir = useChatStore((s) => s.localHomeDir);
+  const addPendingPaths = useChatStore((s) => s.addPendingPaths);
 
   const [recalledDraft, setRecalledDraft] = useState<string | null>(null);
+  const [appendDraft, setAppendDraft] = useState<string | null>(null);
+  const [nativeDragging, setNativeDragging] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [dirMenuOpen, setDirMenuOpen] = useState(false);
   const dirMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Native Tauri drag-and-drop (WebView2 swallows HTML5 drop events when dragDropEnabled is true)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+
+    getCurrentWindow()
+      .onDragDropEvent((event) => {
+        if (!alive) return;
+        const p = event.payload;
+        if (p.type === 'enter' || p.type === 'over') {
+          setNativeDragging(true);
+        } else if (p.type === 'leave') {
+          setNativeDragging(false);
+        } else if (p.type === 'drop') {
+          setNativeDragging(false);
+          if (p.paths && p.paths.length > 0) {
+            void addPendingPaths(p.paths).then((inserted) => {
+              if (inserted.length > 0) {
+                setAppendDraft(inserted.join('\n'));
+              }
+            });
+          }
+        }
+      })
+      .then((fn) => {
+        if (!alive) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      alive = false;
+      if (unlisten) unlisten();
+    };
+  }, [addPendingPaths]);
 
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
@@ -343,10 +387,30 @@ export const ChatView: React.FC = () => {
         </button>
       )}
 
+      {/* Native Tauri Drag-and-Drop Overlay */}
+      {nativeDragging && (
+        <div
+          className="pointer-events-none absolute inset-3 z-50 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed backdrop-blur-[2px]"
+          style={{
+            backgroundColor: 'var(--card-glass)',
+            borderColor: 'var(--accent)',
+            color: 'var(--ink)',
+          }}
+        >
+          <Upload className="h-7 w-7 opacity-85" />
+          <div className="text-[14.5px] font-medium">松开以添加文件到对话</div>
+          <div className="text-[12px]" style={{ color: 'var(--secondary-ink)' }}>
+            支持单文件最大 500 MB · 本地模式拖入文件夹可设为工作目录
+          </div>
+        </div>
+      )}
+
       {/* Bottom Floating Composer */}
       <Composer
         externalDraft={recalledDraft}
         onExternalDraftConsumed={() => setRecalledDraft(null)}
+        externalAppend={appendDraft}
+        onExternalAppendConsumed={() => setAppendDraft(null)}
         activeRunId={activeRunMsg?.run_id || null}
       />
     </main>

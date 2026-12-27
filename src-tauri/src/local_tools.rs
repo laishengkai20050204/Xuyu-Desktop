@@ -20,6 +20,7 @@ const MAX_SEARCH_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_SEARCH_DEPTH: usize = 8;
 const MAX_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
 const MAX_BINARY_PREVIEW_BYTES: u64 = 15 * 1024 * 1024;
+const MAX_UPLOAD_READ_BYTES: u64 = 500 * 1024 * 1024;
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "__pycache__"];
 
 #[derive(Debug, Serialize)]
@@ -33,6 +34,99 @@ pub struct LocalEnv {
 pub struct LocalToolResult {
     pub ok: bool,
     pub output: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocalFileStat {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub is_dir: bool,
+    pub mime: String,
+}
+
+fn infer_upload_mime(path: &Path) -> &'static str {
+    let (_, raw_mime, _) = classify_file(path);
+    if raw_mime != "application/octet-stream" {
+        return raw_mime;
+    }
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "doc" => "application/msword",
+        "xls" => "application/vnd.ms-excel",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "zip" => "application/zip",
+        "rar" => "application/vnd.rar",
+        "7z" => "application/x-7z-compressed",
+        "tar" => "application/x-tar",
+        "gz" => "application/gzip",
+        _ => "application/octet-stream",
+    }
+}
+
+#[tauri::command]
+pub async fn stat_local_file(path: String) -> Result<LocalFileStat, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(path.trim());
+        let meta = fs::metadata(&p).map_err(|e| format!("无法访问文件（{}）：{e}", p.display()))?;
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| p.display().to_string());
+        let is_dir = meta.is_dir();
+        let mime = if is_dir {
+            "inode/directory"
+        } else {
+            infer_upload_mime(&p)
+        };
+        Ok(LocalFileStat {
+            path: p.display().to_string(),
+            name,
+            size: if is_dir { 0 } else { meta.len() },
+            is_dir,
+            mime: mime.to_string(),
+        })
+    })
+    .await
+    .map_err(|e| format!("读取文件信息异常：{e}"))?
+}
+
+#[tauri::command]
+pub async fn read_local_file_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(path.trim());
+        let meta = fs::metadata(&p).map_err(|e| format!("无法访问文件（{}）：{e}", p.display()))?;
+        if meta.is_dir() {
+            return Err(format!("无法直接读取文件夹：{}", p.display()));
+        }
+        if meta.len() > MAX_UPLOAD_READ_BYTES {
+            return Err(format!(
+                "文件超过 500 MB 上传上限（{} 字节）。",
+                meta.len()
+            ));
+        }
+        let bytes = fs::read(&p).map_err(|e| format!("读取文件失败（{}）：{e}", p.display()))?;
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(|e| format!("读取文件字节异常：{e}"))?
 }
 
 #[derive(Debug, Serialize)]
