@@ -31,11 +31,25 @@ export function buildApiUrl(baseURL: string, path: string): string {
   return `${root}${suffix}`;
 }
 
-export async function httpFetch(input: string, init?: RequestInit): Promise<Response> {
-  if (isTauriRuntime()) {
-    return tauriFetch(input, init);
+export function formatError(err: unknown, fallback = '连接失败，请检查网络或服务器地址。'): string {
+  if (typeof err === 'string' && err.trim()) return err.trim();
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (err && typeof err === 'object' && 'message' in err) {
+    const m = (err as { message?: unknown }).message;
+    if (typeof m === 'string' && m.trim()) return m.trim();
   }
-  return window.fetch(input, init);
+  return fallback;
+}
+
+export async function httpFetch(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    if (isTauriRuntime()) {
+      return await tauriFetch(input, init);
+    }
+    return await window.fetch(input, init);
+  } catch (err) {
+    throw new Error(formatError(err));
+  }
 }
 
 export class APIError extends Error {

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown, Eye, EyeOff, KeyRound, Loader2, Lock, Server, Ticket, User } from 'lucide-react';
-import { DEFAULT_SERVER } from '../api/transport';
+import { DEFAULT_SERVER, formatError } from '../api/transport';
 import { xuyuAPI } from '../api/xuyu';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -30,6 +30,8 @@ export const AuthScreen: React.FC = () => {
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [testingHealth, setTestingHealth] = useState(false);
+  const [healthMsg, setHealthMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const canSubmit = (() => {
     if (busy) return false;
@@ -76,7 +78,7 @@ export const AuthScreen: React.FC = () => {
       await refreshModels().catch(() => {});
       void connect();
     } catch (err) {
-      setError((err as Error).message || '连接失败，请检查网络或服务器地址。');
+      setError(formatError(err, '连接失败，请检查网络或服务器地址。'));
     } finally {
       setBusy(false);
     }
@@ -271,7 +273,10 @@ export const AuthScreen: React.FC = () => {
                 <input
                   type="text"
                   value={baseURL}
-                  onChange={(e) => setBaseURL(e.target.value)}
+                  onChange={(e) => {
+                    setBaseURL(e.target.value);
+                    setHealthMsg(null);
+                  }}
                   className="w-full rounded-lg border px-2.5 py-1.5 font-mono-code text-[12px] outline-none transition-colors focus:border-[var(--border-focus)]"
                   style={{
                     backgroundColor: 'var(--surface-subtle)',
@@ -279,15 +284,54 @@ export const AuthScreen: React.FC = () => {
                     borderColor: 'var(--hairline)',
                   }}
                 />
-                {baseURL !== DEFAULT_SERVER && (
+                <div className="flex items-center justify-between gap-2 pt-0.5">
                   <button
                     type="button"
-                    onClick={() => setBaseURL(DEFAULT_SERVER)}
-                    className="text-[11.5px] font-medium hover:underline"
-                    style={{ color: 'var(--ink)' }}
+                    disabled={testingHealth}
+                    onClick={async () => {
+                      setTestingHealth(true);
+                      setHealthMsg(null);
+                      try {
+                        const res = await xuyuAPI.health(baseURL);
+                        setHealthMsg({
+                          ok: true,
+                          text: `已连接后端 v${res.version || '2.x'}`,
+                        });
+                      } catch (err) {
+                        setHealthMsg({
+                          ok: false,
+                          text: formatError(err, '无法连接服务器'),
+                        });
+                      } finally {
+                        setTestingHealth(false);
+                      }
+                    }}
+                    className="rounded-md border px-2.5 py-1 text-[11.5px] font-medium transition-colors hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                    style={{ borderColor: 'var(--hairline)', color: 'var(--ink)' }}
                   >
-                    恢复默认服务器地址
+                    {testingHealth ? '测试中…' : '测试连接'}
                   </button>
+                  {baseURL !== DEFAULT_SERVER && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBaseURL(DEFAULT_SERVER);
+                        setHealthMsg(null);
+                      }}
+                      className="text-[11.5px] font-medium hover:underline"
+                      style={{ color: 'var(--ink)' }}
+                    >
+                      恢复默认地址
+                    </button>
+                  )}
+                </div>
+                {healthMsg && (
+                  <div
+                    className="text-[11.5px] leading-snug break-all"
+                    style={{ color: healthMsg.ok ? 'var(--success)' : 'var(--destructive)' }}
+                  >
+                    {healthMsg.text}
+                  </div>
                 )}
               </div>
             </div>

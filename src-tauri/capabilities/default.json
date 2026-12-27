@@ -21,8 +21,11 @@
     {
       "identifier": "http:default",
       "allow": [
-        { "url": "https://**" },
-        { "url": "http://**" }
+        { "url": "https://xuyu.laiapi.cn:8443/*" },
+        { "url": "https://*/*" },
+        { "url": "https://*:*/*" },
+        { "url": "http://*/*" },
+        { "url": "http://*:*/*" }
       ]
     }
   ]

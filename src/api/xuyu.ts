@@ -126,6 +126,20 @@ function normalizeMsg(m: Partial<ChatMessage> & { id: string; role: ChatMessage[
 }
 
 export const xuyuAPI = {
+  // ==================== Health ====================
+  async health(baseURL: string): Promise<{ ok: boolean; version?: string; multi_user?: boolean }> {
+    const root = normalizeV2Base(baseURL);
+    const res = await httpFetch(`${root}/health`, {
+      method: 'GET',
+      headers: { 'X-Client-Device': 'desktop' },
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw await parseErrorResponse(res);
+    }
+    return (await res.json()) as { ok: boolean; version?: string; multi_user?: boolean };
+  },
+
   // ==================== Auth ====================
   async login(baseURL: string, username: string, password: string): Promise<{ token: string; user: UserProfile }> {
     return jsonRequest('POST', '/auth/login', { baseURL, token: '' }, { username, password }, true);
