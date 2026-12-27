@@ -1,3 +1,4 @@
+mod local_browser;
 mod local_tools;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

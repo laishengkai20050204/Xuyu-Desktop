@@ -641,6 +641,15 @@ export interface PendingUpload {
   error?: string;
 }
 
+export interface PendingLocalRef {
+  id: string;
+  path: string;
+  name: string;
+  size: number;
+  isDir: boolean;
+  mime: string;
+}
+
 export type RightPanelTab = 'preview' | 'workspace' | 'sidechat' | 'subagents';
 
 export type MainView = 'chat' | 'browser';

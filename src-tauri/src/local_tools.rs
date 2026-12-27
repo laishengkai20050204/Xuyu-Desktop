@@ -551,6 +551,7 @@ fn dispatch_tool(tool: &str, args: &Value, default_cwd: &str) -> LocalToolResult
         "local_list" => tool_list(args, default_cwd),
         "local_search" => tool_search(args, default_cwd),
         "local_open" => tool_open(args, default_cwd),
+        "local_browser" => crate::local_browser::run_local_browser(args, default_cwd),
         other => LocalToolResult {
             ok: false,
             output: format!("未知的本地工具：{other}"),
@@ -598,7 +599,7 @@ fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-fn resolve_path(raw: &str, default_cwd: &str) -> PathBuf {
+pub(crate) fn resolve_path(raw: &str, default_cwd: &str) -> PathBuf {
     let expanded = expand_tilde(raw.trim());
     if expanded.is_absolute() {
         expanded
@@ -607,7 +608,7 @@ fn resolve_path(raw: &str, default_cwd: &str) -> PathBuf {
     }
 }
 
-fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+pub(crate) fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
     }

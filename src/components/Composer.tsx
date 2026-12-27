@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
   ArrowUp,
   Brain,
   ChevronDown,
   File as FileIcon,
+  Folder,
+  Laptop,
   Layers,
   Loader2,
   Mic,
@@ -13,6 +16,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { isTauriRuntime } from '../api/transport';
 import { xuyuAPI } from '../api/xuyu';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -49,8 +53,16 @@ export const Composer: React.FC<ComposerProps> = ({
   const getAPICtx = useSettingsStore((s) => s.getAPICtx);
 
   const pendingUploads = useChatStore((s) => s.pendingUploads);
+  const pendingLocalRefs = useChatStore((s) => s.pendingLocalRefs);
   const addPendingFiles = useChatStore((s) => s.addPendingFiles);
+  const addPendingPaths = useChatStore((s) => s.addPendingPaths);
   const removePendingUpload = useChatStore((s) => s.removePendingUpload);
+  const removePendingLocalRef = useChatStore((s) => s.removePendingLocalRef);
+  const openPreview = useChatStore((s) => s.openPreview);
+  const activeConvId = useChatStore((s) => s.activeConvId);
+  const conversations = useChatStore((s) => s.conversations);
+  const draftExecutionMode = useChatStore((s) => s.draftExecutionMode);
+  const draftLocalCwd = useChatStore((s) => s.draftLocalCwd);
   const sendMessage = useChatStore((s) => s.sendMessage);
   const stopActiveRun = useChatStore((s) => s.stopActiveRun);
   const draftQuote = useChatStore((s) => s.draftQuote);
@@ -143,13 +155,20 @@ export const Composer: React.FC<ComposerProps> = ({
     [accountArtifacts, referencedArtifactIds],
   );
 
+  const activeConv = activeConvId ? conversations.find((c) => c.id === activeConvId) : undefined;
+  const isLocalMode = activeConv
+    ? activeConv.execution_mode === 'local'
+    : draftExecutionMode === 'local';
+  const localCwdForPreview = activeConv ? activeConv.local_cwd || '' : draftLocalCwd || '';
+
   const hasUploading = pendingUploads.some((u) => u.status === 'uploading');
   const hasReadyFiles = pendingUploads.some((u) => u.status === 'ready');
+  const hasLocalRefs = pendingLocalRefs.length > 0;
   const canSend =
     !sending &&
     !hasUploading &&
     !recording &&
-    (text.trim().length > 0 || hasReadyFiles || draftQuote.trim().length > 0);
+    (text.trim().length > 0 || hasReadyFiles || hasLocalRefs || draftQuote.trim().length > 0);
 
   const handleSend = async () => {
     if (!canSend) return;
@@ -299,9 +318,53 @@ export const Composer: React.FC<ComposerProps> = ({
         className="glass-card rounded-2xl transition-colors focus-within:border-[var(--border-focus)]"
         style={{ backgroundColor: 'var(--surface)' }}
       >
-        {/* Referenced Artifacts + Pending Uploads */}
-        {(pendingUploads.length > 0 || referencedArtifacts.length > 0) && (
+        {/* Referenced Artifacts + Local Refs + Pending Uploads */}
+        {(pendingUploads.length > 0 || pendingLocalRefs.length > 0 || referencedArtifacts.length > 0) && (
           <div className="flex flex-wrap gap-2 px-3.5 pt-3">
+            {pendingLocalRefs.map((ref) => (
+              <div
+                key={ref.id}
+                onClick={() =>
+                  openPreview({
+                    type: 'local-file',
+                    path: ref.path,
+                    defaultCwd: localCwdForPreview,
+                    title: ref.name,
+                  })
+                }
+                title={`点击预览本机文件：${ref.path}`}
+                className="flex cursor-pointer items-center gap-2 rounded-lg border px-2 py-1 text-[12px] transition-colors hover:bg-[var(--surface-subtle)]"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  borderColor: 'var(--hairline)',
+                }}
+              >
+                {ref.isDir ? (
+                  <Folder className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                ) : (
+                  <Laptop className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                )}
+                <div className="max-w-[160px]">
+                  <div className="truncate font-medium" style={{ color: 'var(--ink)' }}>
+                    {ref.name}
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--tertiary-ink)' }}>
+                    {ref.isDir ? '本机文件夹' : `本机引用 · ${formatBytes(ref.size)}`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removePendingLocalRef(ref.id);
+                  }}
+                  className="rounded p-0.5 hover:bg-[var(--surface)]"
+                  style={{ color: 'var(--tertiary-ink)' }}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
             {referencedArtifacts.map((art) => (
               <div
                 key={art.id}
@@ -409,7 +472,9 @@ export const Composer: React.FC<ComposerProps> = ({
             placeholder={
               transcribing
                 ? '正在识别语音…'
-                : '给絮语发消息…（Enter 发送，Shift+Enter 换行，支持粘贴图片与拖拽文件）'
+                : isLocalMode
+                  ? '发消息给本地模式…（拖入或点曲别针直接引用本机文件，无需上传）'
+                  : '给絮语发消息…（Enter 发送，Shift+Enter 换行，支持粘贴图片与拖拽文件）'
             }
             className="max-h-[220px] min-h-[46px] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14.5px] leading-[1.6] outline-none placeholder:text-[var(--tertiary-ink)]"
             style={{ color: 'var(--ink)' }}
@@ -432,8 +497,26 @@ export const Composer: React.FC<ComposerProps> = ({
             />
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="上传文件或图片"
+              onClick={async () => {
+                if (isLocalMode && isTauriRuntime()) {
+                  try {
+                    const picked = await openDialog({
+                      multiple: true,
+                      title: '引用本机文件（无需上传）',
+                    });
+                    if (Array.isArray(picked) && picked.length > 0) {
+                      void addPendingPaths(picked);
+                    } else if (typeof picked === 'string' && picked) {
+                      void addPendingPaths([picked]);
+                    }
+                  } catch {
+                    // cancelled
+                  }
+                  return;
+                }
+                fileInputRef.current?.click();
+              }}
+              title={isLocalMode && isTauriRuntime() ? '引用本机文件（无需上传）' : '上传文件或图片'}
               className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--surface-subtle)]"
               style={{ color: 'var(--secondary-ink)' }}
             >

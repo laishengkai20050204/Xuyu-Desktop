@@ -27,6 +27,7 @@ const STEP_LABELS: Record<string, string> = {
   local_list: '本机列目录',
   local_search: '本机搜索',
   local_open: '本机打开',
+  local_browser: '本机浏览器',
   mcp__xuyu__local_exec: '本机终端',
   mcp__xuyu__local_read: '本机读文件',
   mcp__xuyu__local_write: '本机写文件',
@@ -34,6 +35,7 @@ const STEP_LABELS: Record<string, string> = {
   mcp__xuyu__local_list: '本机列目录',
   mcp__xuyu__local_search: '本机搜索',
   mcp__xuyu__local_open: '本机打开',
+  mcp__xuyu__local_browser: '本机浏览器',
 };
 
 function displayStepName(name?: string | null): string {

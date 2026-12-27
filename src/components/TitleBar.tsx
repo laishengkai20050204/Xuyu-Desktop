@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   ArrowUpCircle,
@@ -40,6 +41,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({ minimal = false }) => {
   const activeLocalToolsCount = useChatStore((s) => s.activeLocalToolsCount);
   const draftExecutionMode = useChatStore((s) => s.draftExecutionMode);
   const draftLocalCwd = useChatStore((s) => s.draftLocalCwd);
+  const showToast = useChatStore((s) => s.showToast);
 
   const user = useSettingsStore((s) => s.user);
   const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
@@ -92,6 +94,24 @@ export const TitleBar: React.FC<TitleBarProps> = ({ minimal = false }) => {
   };
   const toggleTheme = () => {
     setAppearance(resolvedTheme === 'dark' ? 'light' : 'dark');
+  };
+
+  const handleLaunchLocalBrowser = async () => {
+    if (!inTauri) return;
+    try {
+      const res = await invoke<{ ok: boolean; output: string }>('run_local_tool', {
+        tool: 'local_browser',
+        args: { action: 'launch' },
+        defaultCwd: activeConv?.local_cwd || draftLocalCwd || '',
+      });
+      if (res?.ok) {
+        showToast('本机浏览器已就绪，AI 可直接操控', 'success');
+      } else {
+        showToast(res?.output || '启动本机浏览器失败', 'error');
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e), 'error');
+    }
   };
 
   return (
@@ -152,6 +172,22 @@ export const TitleBar: React.FC<TitleBarProps> = ({ minimal = false }) => {
                 }}
               />
             </span>
+          )}
+          {!minimal && mainView !== 'browser' && isLocalConv && user?.tools_mode === 'full' && inTauri && (
+            <button
+              type="button"
+              onClick={() => void handleLaunchLocalBrowser()}
+              title="启动并连接本机 Chrome/Edge 浏览器供 AI 控制"
+              className="no-drag inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[10.5px] font-medium transition-colors hover:bg-[var(--surface-subtle)]"
+              style={{
+                borderColor: 'var(--hairline)',
+                backgroundColor: 'var(--surface)',
+                color: 'var(--secondary-ink)',
+              }}
+            >
+              <Globe className="h-3 w-3" />
+              <span>本机浏览器</span>
+            </button>
           )}
           {!minimal && activeConv?.running && (
             <span

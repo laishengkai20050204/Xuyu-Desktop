@@ -18,6 +18,7 @@ import type {
   FileAttachment,
   JSONValue,
   MainView,
+  PendingLocalRef,
   PendingUpload,
   PreviewTarget,
   ProjectItem,
@@ -42,6 +43,16 @@ export interface ToastMessage {
 }
 
 export const MAX_UPLOAD_BYTES = 500 * 1024 * 1024;
+const MAX_LOCAL_VISION_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function pathToFileUrl(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, '/');
+  const encoded = normalized
+    .split('/')
+    .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+    .join('/');
+  return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+}
 
 interface LocalFileStatDTO {
   path: string;
@@ -133,6 +144,7 @@ interface ChatState {
   workspaceFilesByConv: Record<string, WorkspaceFileItem[]>;
   loadingWorkspace: boolean;
   pendingUploads: PendingUpload[];
+  pendingLocalRefs: PendingLocalRef[];
   referencedArtifactIds: string[];
 
   // Local PC mode
@@ -210,6 +222,8 @@ interface ChatState {
   addPendingPaths: (paths: string[]) => Promise<string[]>;
   removePendingUpload: (id: string) => void;
   clearPendingUploads: () => void;
+  removePendingLocalRef: (id: string) => void;
+  clearPendingLocalRefs: () => void;
 
   sendMessage: (text: string) => Promise<boolean>;
   sendSideMessage: (text: string) => Promise<boolean>;
@@ -385,6 +399,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     workspaceFilesByConv: {},
     loadingWorkspace: false,
     pendingUploads: [],
+    pendingLocalRefs: [],
     referencedArtifactIds: [],
     draftExecutionMode: 'cloud',
     draftLocalCwd: '',
@@ -491,6 +506,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         accountArtifacts: [],
         workspaceFilesByConv: {},
         pendingUploads: [],
+        pendingLocalRefs: [],
         referencedArtifactIds: [],
         draftQuote: '',
         mainView: 'chat',
@@ -665,34 +681,76 @@ export const useChatStore = create<ChatState>((set, get) => {
           continue;
         }
 
-        if (stat.is_dir) {
-          if (isLocalMode) {
-            if (!activeConvId) {
-              get().setDraftLocalCwd(stat.path);
-              get().showToast(`已设为本机工作目录：${stat.name}`, 'success');
-            } else {
-              pathsToInsert.push(stat.path);
-              get().showToast(`已附带本机文件夹路径：${stat.name}`, 'info');
-            }
-          } else {
-            get().showToast(`暂不支持直接上传文件夹「${stat.name}」`, 'info');
+        if (isLocalMode) {
+          const isSmallImage =
+            !stat.is_dir &&
+            stat.mime.startsWith('image/') &&
+            stat.size <= MAX_LOCAL_VISION_IMAGE_BYTES;
+
+          // Zero-upload local reference for all folders & non-image files (and large images)
+          const existingRef = get().pendingLocalRefs.find((r) => r.path === stat.path);
+          if (!existingRef) {
+            set((s) => ({
+              pendingLocalRefs: [
+                ...s.pendingLocalRefs,
+                {
+                  id: makeUUID(),
+                  path: stat.path,
+                  name: stat.name,
+                  size: stat.size,
+                  isDir: stat.is_dir,
+                  mime: stat.mime,
+                },
+              ],
+            }));
+          }
+
+          if (!isSmallImage) {
+            continue;
+          }
+
+          // For small images <= 10 MB, also upload so multimodal vision can see it directly
+          const imgId = makeUUID();
+          set((s) => ({
+            pendingUploads: [
+              ...s.pendingUploads,
+              { id: imgId, filename: stat.name, size: stat.size, isImage: true, status: 'uploading' },
+            ],
+          }));
+          try {
+            const rawBytes = await invoke<ArrayBuffer>('read_local_file_bytes', { path: stat.path });
+            const file = new File([rawBytes], stat.name, {
+              type: stat.mime || 'image/png',
+            });
+            const previewUrl = URL.createObjectURL(file);
+            set((s) => ({
+              pendingUploads: s.pendingUploads.map((u) =>
+                u.id === imgId ? { ...u, previewUrl } : u,
+              ),
+            }));
+            const uploaded = await xuyuAPI.uploadFile(ctx, file, activeConvId);
+            set((s) => ({
+              pendingUploads: s.pendingUploads.map((u) =>
+                u.id === imgId ? { ...u, status: 'ready', file: uploaded } : u,
+              ),
+            }));
+          } catch {
+            // Even if cloud upload fails, keep the local reference silently
+            get().removePendingUpload(imgId);
           }
           continue;
         }
 
+        if (stat.is_dir) {
+          get().showToast(`暂不支持直接上传文件夹「${stat.name}」`, 'info');
+          continue;
+        }
+
         if (stat.size > MAX_UPLOAD_BYTES) {
-          if (isLocalMode) {
-            pathsToInsert.push(stat.path);
-            get().showToast(
-              `「${stat.name}」超过 500 MB，已直接附带本机路径`,
-              'info',
-            );
-          } else {
-            get().showToast(
-              `「${stat.name}」超过 500 MB 上传限制（${formatBytes(stat.size)}）`,
-              'error',
-            );
-          }
+          get().showToast(
+            `「${stat.name}」超过 500 MB 上传限制（${formatBytes(stat.size)}）`,
+            'error',
+          );
           continue;
         }
 
@@ -753,6 +811,13 @@ export const useChatStore = create<ChatState>((set, get) => {
         return { pendingUploads: [] };
       }),
 
+    removePendingLocalRef: (id) =>
+      set((s) => ({
+        pendingLocalRefs: s.pendingLocalRefs.filter((r) => r.id !== id),
+      })),
+
+    clearPendingLocalRefs: () => set({ pendingLocalRefs: [] }),
+
     sendMessage: async (rawText) => {
       const settings = useSettingsStore.getState();
       const ctx = settings.getAPICtx();
@@ -763,10 +828,20 @@ export const useChatStore = create<ChatState>((set, get) => {
       const readyFiles = get()
         .pendingUploads.filter((u) => u.status === 'ready' && u.file)
         .map((u) => u.file!);
+      const localRefs = [...get().pendingLocalRefs];
       const refIds = [...get().referencedArtifactIds];
       const quote = get().draftQuote.trim();
       const baseText = rawText.trim();
-      const finalText = quote ? `> ${quote.replace(/\n/g, '\n> ')}\n\n${baseText}` : baseText;
+      let finalText = quote ? `> ${quote.replace(/\n/g, '\n> ')}\n\n${baseText}` : baseText;
+      if (localRefs.length > 0) {
+        const refLines = localRefs.map((r) => {
+          const url = pathToFileUrl(r.path);
+          const meta = r.isDir ? '文件夹' : formatBytes(r.size);
+          return `- [${r.name}](${url}) (\`${r.path}\`, ${meta})`;
+        });
+        const block = `[已引用本机文件]\n${refLines.join('\n')}`;
+        finalText = finalText ? `${block}\n\n${finalText}` : block;
+      }
       if (!finalText && readyFiles.length === 0) return false;
 
       const isNew = !get().activeConvId;
@@ -814,6 +889,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         ? (isNew ? get().draftLocalCwd : get().conversations.find((c) => c.id === convId)?.local_cwd || '')
         : '';
       get().clearPendingUploads();
+      get().clearPendingLocalRefs();
       set((s) => ({
         activeConvId: convId,
         draftQuote: '',

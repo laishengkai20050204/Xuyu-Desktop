@@ -34,6 +34,11 @@ export const ChatView: React.FC = () => {
   const localBridgeConnected = useChatStore((s) => s.localBridgeConnected);
   const localHomeDir = useChatStore((s) => s.localHomeDir);
   const addPendingPaths = useChatStore((s) => s.addPendingPaths);
+  const conversations = useChatStore((s) => s.conversations);
+  const activeConv = activeConvId ? conversations.find((c) => c.id === activeConvId) : undefined;
+  const isLocalMode = activeConv
+    ? activeConv.execution_mode === 'local'
+    : draftExecutionMode === 'local';
 
   const [recalledDraft, setRecalledDraft] = useState<string | null>(null);
   const [appendDraft, setAppendDraft] = useState<string | null>(null);
@@ -398,9 +403,13 @@ export const ChatView: React.FC = () => {
           }}
         >
           <Upload className="h-7 w-7 opacity-85" />
-          <div className="text-[14.5px] font-medium">松开以添加文件到对话</div>
+          <div className="text-[14.5px] font-medium">
+            {isLocalMode ? '松开以引用本机文件或文件夹' : '松开以添加文件到对话'}
+          </div>
           <div className="text-[12px]" style={{ color: 'var(--secondary-ink)' }}>
-            支持单文件最大 500 MB · 本地模式拖入文件夹可设为工作目录
+            {isLocalMode
+              ? '本地模式直接按路径引用，无需上传（小图片将同步供视觉识别）'
+              : '支持单文件最大 500 MB'}
           </div>
         </div>
       )}
