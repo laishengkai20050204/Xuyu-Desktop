@@ -80,6 +80,7 @@ jobs:
         shell: pwsh
         run: |
           $tag = "v${{ env.APP_VERSION }}"
-          $notes = git log -1 --pretty=%B
-          $files = (Get-ChildItem out/*.exe).FullName
-          gh release create $tag $files --title "絮语 Windows ${{ env.APP_VERSION }}" --notes $notes --latest
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          git log -1 --pretty=%B | Set-Content -Path $notesFile -Encoding UTF8
+          $files = @(Get-ChildItem out/*.exe | ForEach-Object { $_.FullName })
+          gh release create $tag $files --title "絮语 Windows ${{ env.APP_VERSION }}" --notes-file $notesFile --latest
