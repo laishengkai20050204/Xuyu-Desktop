@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
   ArrowUp,
+  AudioLines,
   Brain,
   ChevronDown,
   File as FileIcon,
@@ -30,6 +31,7 @@ interface ComposerProps {
   externalAppend?: string | null;
   onExternalAppendConsumed?: () => void;
   activeRunId?: string | null;
+  onOpenVoiceCall?: () => void;
 }
 
 const EFFORTS: { id: ThinkingEffort; label: string; icon: React.ReactNode }[] = [
@@ -44,6 +46,7 @@ export const Composer: React.FC<ComposerProps> = ({
   externalAppend,
   onExternalAppendConsumed,
   activeRunId,
+  onOpenVoiceCall,
 }) => {
   const models = useSettingsStore((s) => s.models);
   const model = useSettingsStore((s) => s.model);
@@ -558,6 +561,19 @@ export const Composer: React.FC<ComposerProps> = ({
                 <Mic className="h-4 w-4" />
               )}
             </button>
+
+            {onOpenVoiceCall && (
+              <button
+                type="button"
+                disabled={recording || transcribing}
+                onClick={onOpenVoiceCall}
+                title="实时语音对话"
+                className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                style={{ color: 'var(--secondary-ink)' }}
+              >
+                <AudioLines className="h-4 w-4" />
+              </button>
+            )}
 
             {/* Referenced Account Artifacts Picker */}
             {accountArtifacts.length > 0 && (

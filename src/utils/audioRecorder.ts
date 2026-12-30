@@ -7,7 +7,7 @@ export interface AudioRecorderSession {
   cancel: () => void;
 }
 
-function downsample(buffer: Float32Array, fromRate: number, toRate: number): Float32Array {
+export function downsample(buffer: Float32Array, fromRate: number, toRate: number): Float32Array {
   if (fromRate === toRate) return buffer;
   const ratio = fromRate / toRate;
   const outLen = Math.round(buffer.length / ratio);
@@ -29,7 +29,7 @@ function downsample(buffer: Float32Array, fromRate: number, toRate: number): Flo
   return out;
 }
 
-function encodeWAV(samples: Float32Array, sampleRate: number): Uint8Array {
+export function encodeWAV(samples: Float32Array, sampleRate: number): Uint8Array {
   const byteLength = 44 + samples.length * 2;
   const ab = new ArrayBuffer(byteLength);
   const view = new DataView(ab);

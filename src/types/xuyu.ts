@@ -22,6 +22,19 @@ export interface ModelInfo {
   default?: boolean;
 }
 
+export interface VoiceOption {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface VoicesResponse {
+  enabled: boolean;
+  model: string;
+  default_voice: string;
+  voices: VoiceOption[];
+}
+
 export interface FileMeta {
   width?: number;
   height?: number;

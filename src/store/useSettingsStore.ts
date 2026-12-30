@@ -16,6 +16,7 @@ interface SettingsState {
   appearance: AppearanceMode;
   resolvedTheme: ResolvedTheme;
   systemPrompt: string;
+  voiceId: string;
   hydrated: boolean;
 
   setBaseURL: (url: string) => void;
@@ -23,6 +24,7 @@ interface SettingsState {
   setEffort: (effort: ThinkingEffort) => void;
   setAppearance: (mode: AppearanceMode) => void;
   setSystemPrompt: (prompt: string) => void;
+  setVoiceId: (id: string) => void;
   applyLogin: (token: string, user: UserProfile) => void;
   updateUser: (user: UserProfile, newToken?: string) => void;
   logout: () => void;
@@ -62,6 +64,7 @@ export const useSettingsStore = create<SettingsState>()(
       appearance: 'system',
       resolvedTheme: computeResolved('system'),
       systemPrompt: '',
+      voiceId: 'longxiaoxia_v3',
       hydrated: false,
 
       setBaseURL: (url) => set({ baseURL: url.trim() || DEFAULT_SERVER }),
@@ -73,6 +76,7 @@ export const useSettingsStore = create<SettingsState>()(
         set({ appearance, resolvedTheme });
       },
       setSystemPrompt: (systemPrompt) => set({ systemPrompt }),
+      setVoiceId: (voiceId) => set({ voiceId: voiceId.trim() || 'longxiaoxia_v3' }),
 
       applyLogin: (token, user) => set({ token: token.trim(), user }),
 
@@ -139,6 +143,7 @@ export const useSettingsStore = create<SettingsState>()(
         effort: s.effort,
         appearance: s.appearance,
         systemPrompt: s.systemPrompt,
+        voiceId: s.voiceId,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {

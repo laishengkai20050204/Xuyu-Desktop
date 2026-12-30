@@ -30,6 +30,7 @@ import type {
   TraceItem,
   UsageSummaryResponse,
   UserProfile,
+  VoicesResponse,
   WorkspaceFileItem,
 } from '../types/xuyu';
 import { APIError, buildApiUrl, httpFetch, normalizeV2Base, parseErrorResponse } from './transport';
@@ -372,6 +373,7 @@ export const xuyuAPI = {
       projectId?: string | null;
       executionMode?: ExecutionMode;
       localCwd?: string;
+      voiceMode?: boolean;
     },
   ): Promise<{ conversation: Conversation; user_message: ChatMessage; assistant_message: ChatMessage }> {
     const res = await jsonRequest<{
@@ -391,6 +393,7 @@ export const xuyuAPI = {
       project_id: params.projectId || undefined,
       execution_mode: params.executionMode === 'local' ? 'local' : undefined,
       local_cwd: params.executionMode === 'local' && params.localCwd ? params.localCwd : undefined,
+      voice_mode: params.voiceMode ? true : undefined,
     });
     return {
       conversation: normalizeConv(res.conversation),
@@ -1282,6 +1285,127 @@ export const xuyuAPI = {
     if (!res.ok) throw await parseErrorResponse(res);
     const dto = (await res.json()) as { text?: string };
     return (dto.text || '').trim();
+  },
+
+  async listVoices(ctx: Pick<APICtx, 'baseURL' | 'token'>): Promise<VoicesResponse> {
+    return jsonRequest('GET', '/audio/voices', ctx);
+  },
+
+  async synthesizeTTS(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    params: { text: string; voice?: string; rate?: number; format?: 'mp3' | 'wav' | 'pcm' },
+  ): Promise<ArrayBuffer> {
+    const url = buildApiUrl(ctx.baseURL, '/audio/tts');
+    const res = await httpFetch(url, {
+      method: 'POST',
+      headers: authHeaders(ctx, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify(params),
+    });
+    if (!res.ok) throw await parseErrorResponse(res);
+    return res.arrayBuffer();
+  },
+
+  async streamRunVoice(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    runId: string,
+    opts: {
+      voice?: string;
+      rate?: number;
+      signal?: AbortSignal;
+      onMeta?: (meta: { sample_rate: number; voice: string; tts_enabled?: boolean }) => void;
+      onProgress?: (label: string, stepCount: number) => void;
+      onText?: (delta: string, full: string) => void;
+      onAudioPCM?: (pcm: Int16Array, sampleRate: number, seq: number) => void;
+      onDone?: (payload: { status: string; content: string; error?: string | null }) => void;
+      onError?: (message: string) => void;
+    },
+  ): Promise<void> {
+    const qs = new URLSearchParams();
+    if (opts.voice) qs.set('voice', opts.voice);
+    if (typeof opts.rate === 'number') qs.set('rate', String(opts.rate));
+    const url = buildApiUrl(ctx.baseURL, `/runs/${encodeURIComponent(runId)}/voice-stream${qs.toString() ? `?${qs.toString()}` : ''}`);
+    const res = await window.fetch(url, {
+      method: 'GET',
+      headers: authHeaders(ctx, { Accept: 'text/event-stream' }),
+      signal: opts.signal,
+    });
+    if (!res.ok) throw await parseErrorResponse(res);
+    if (!res.body) throw new Error('浏览器不支持流式语音响应。');
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+
+    const dispatchBlock = (block: string) => {
+      if (!block.trim()) return;
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const rawLine of block.split('\n')) {
+        const line = rawLine.replace(/\r$/, '');
+        if (!line || line.startsWith(':')) continue;
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const dataStr = dataLines.join('\n');
+      let obj: Record<string, unknown>;
+      try {
+        obj = JSON.parse(dataStr) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (eventName === 'meta') {
+        opts.onMeta?.({
+          sample_rate: Number(obj.sample_rate) || 24000,
+          voice: String(obj.voice || ''),
+          tts_enabled: typeof obj.tts_enabled === 'boolean' ? obj.tts_enabled : undefined,
+        });
+      } else if (eventName === 'progress') {
+        opts.onProgress?.(String(obj.label || ''), Number(obj.step_count) || 0);
+      } else if (eventName === 'text') {
+        opts.onText?.(String(obj.delta || ''), String(obj.full || ''));
+      } else if (eventName === 'audio') {
+        const b64 = String(obj.b64 || '');
+        if (!b64) return;
+        const bin = atob(b64);
+        const usableLen = bin.length - (bin.length % 2);
+        const bytes = new Uint8Array(usableLen);
+        for (let i = 0; i < usableLen; i++) bytes[i] = bin.charCodeAt(i);
+        const pcm = new Int16Array(bytes.buffer);
+        opts.onAudioPCM?.(pcm, Number(obj.sample_rate) || 24000, Number(obj.seq) || 0);
+      } else if (eventName === 'done') {
+        opts.onDone?.({
+          status: String(obj.status || 'done'),
+          content: String(obj.content || ''),
+          error: obj.error ? String(obj.error) : null,
+        });
+      } else if (eventName === 'error') {
+        opts.onError?.(String(obj.message || '语音流异常'));
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        buf = buf.replace(/\r\n/g, '\n');
+        let idx = buf.indexOf('\n\n');
+        while (idx !== -1) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          dispatchBlock(block);
+          idx = buf.indexOf('\n\n');
+        }
+      }
+      if (buf.trim()) dispatchBlock(buf);
+    } finally {
+      reader.releaseLock();
+    }
   },
 
   // ==================== Local PC Bridge ====================

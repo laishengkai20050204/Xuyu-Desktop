@@ -8,6 +8,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { Composer } from './Composer';
 import { Mascot } from './Mascot';
 import { MessageBubble } from './MessageBubble';
+import { VoiceCallOverlay } from './VoiceCallOverlay';
 
 function dirBaseName(p: string): string {
   const trimmed = p.replace(/[\\/]+$/, '');
@@ -45,6 +46,7 @@ export const ChatView: React.FC = () => {
   const [nativeDragging, setNativeDragging] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [dirMenuOpen, setDirMenuOpen] = useState(false);
+  const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const dirMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Native Tauri drag-and-drop (WebView2 swallows HTML5 drop events when dragDropEnabled is true)
@@ -421,7 +423,10 @@ export const ChatView: React.FC = () => {
         externalAppend={appendDraft}
         onExternalAppendConsumed={() => setAppendDraft(null)}
         activeRunId={activeRunMsg?.run_id || null}
+        onOpenVoiceCall={() => setVoiceCallOpen(true)}
       />
+
+      {voiceCallOpen && <VoiceCallOverlay onClose={() => setVoiceCallOpen(false)} />}
     </main>
   );
 };
