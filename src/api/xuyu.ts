@@ -338,13 +338,61 @@ export const xuyuAPI = {
   },
 
   // ==================== Conversations & Runs ====================
-  async listConversations(ctx: Pick<APICtx, 'baseURL' | 'token'>): Promise<Conversation[]> {
+  async listConversations(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+  ): Promise<Conversation[]> {
     const res = await jsonRequest<{ data: (Partial<Conversation> & { id: string })[] }>(
       'GET',
       '/conversations',
       ctx,
     );
     return (res.data || []).map(normalizeConv);
+  },
+
+  async listConversationsIfModified(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    etag: string | null,
+  ): Promise<{ conversations: Conversation[] | null; etag: string | null }> {
+    const url = buildApiUrl(ctx.baseURL, '/conversations');
+    const hdrs = authHeaders(ctx);
+    if (etag) hdrs['If-None-Match'] = etag;
+    const res = await httpFetch(url, { method: 'GET', headers: hdrs, cache: 'no-store' });
+    if (res.status === 304) {
+      return { conversations: null, etag: res.headers.get('etag') || etag };
+    }
+    if (!res.ok) throw await parseErrorResponse(res);
+    const data = (await res.json()) as { data?: (Partial<Conversation> & { id: string })[] };
+    return {
+      conversations: (data.data || []).map(normalizeConv),
+      etag: res.headers.get('etag') || etag,
+    };
+  },
+
+  async pollMediaCommands(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    afterSeq: number,
+  ): Promise<{ seq: number; commands: import('../types/xuyu').MediaCommand[] }> {
+    return jsonRequest('GET', `/media/commands?after=${Math.max(0, afterSeq)}`, ctx);
+  },
+
+  async reportMediaState(
+    ctx: Pick<APICtx, 'baseURL' | 'token'>,
+    state: {
+      playing: boolean;
+      title: string;
+      artist: string;
+      track_id: string;
+      position: number;
+      duration: number;
+      volume: number;
+      device?: string;
+    },
+  ): Promise<void> {
+    try {
+      await jsonRequest('POST', '/media/state', ctx, state);
+    } catch {
+      // ignore transient state report failures
+    }
   },
 
   async getConversation(ctx: Pick<APICtx, 'baseURL' | 'token'>, id: string): Promise<Conversation> {
@@ -1316,6 +1364,7 @@ export const xuyuAPI = {
       onProgress?: (label: string, stepCount: number) => void;
       onText?: (delta: string, full: string) => void;
       onAudioPCM?: (pcm: Int16Array, sampleRate: number, seq: number) => void;
+      onMedia?: (commands: import('../types/xuyu').MediaCommand[]) => void;
       onDone?: (payload: { status: string; content: string; error?: string | null }) => void;
       onError?: (message: string) => void;
     },
@@ -1377,6 +1426,11 @@ export const xuyuAPI = {
         for (let i = 0; i < usableLen; i++) bytes[i] = bin.charCodeAt(i);
         const pcm = new Int16Array(bytes.buffer);
         opts.onAudioPCM?.(pcm, Number(obj.sample_rate) || 24000, Number(obj.seq) || 0);
+      } else if (eventName === 'media') {
+        const cmds = obj.commands;
+        if (Array.isArray(cmds) && cmds.length > 0) {
+          opts.onMedia?.(cmds as import('../types/xuyu').MediaCommand[]);
+        }
       } else if (eventName === 'done') {
         opts.onDone?.({
           status: String(obj.status || 'done'),

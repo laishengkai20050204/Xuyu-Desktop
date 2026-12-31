@@ -1,7 +1,8 @@
 /**
  * Real-time voice call primitives for Xuyu Desktop:
- * - PCMStreamPlayer: gapless 24kHz Int16 mono PCM playback with instant barge-in cutoff
- * - VoiceVADController: continuous Web Audio mic capture with AEC, 300ms pre-roll, VAD & barge-in
+ * - PCMStreamPlayer: gapless 24kHz Int16 mono PCM playback with instant barge-in cutoff + idle watchdog
+ * - VoiceVADController: continuous Web Audio mic capture with AEC, adaptive noise floor,
+ *   300ms pre-roll, peak-relative VAD, post-playback cooldown & barge-in
  */
 import { downsample, encodeWAV } from './audioRecorder';
 
@@ -11,6 +12,9 @@ export class PCMStreamPlayer {
   private activeSources = new Set<AudioBufferSourceNode>();
   private streamFinished = false;
   private destroyed = false;
+  private playbackGen = 0;
+  private idleDispatched = true;
+  private idleTimer: number | null = null;
   private onLevel?: (level: number) => void;
   private onIdle?: () => void;
 
@@ -34,13 +38,28 @@ export class PCMStreamPlayer {
 
   beginStream(): void {
     this.stop();
+    this.playbackGen += 1;
+    this.idleDispatched = false;
     this.streamFinished = false;
     this.ensureContext();
+  }
+
+  private completeIfNeeded(gen: number): void {
+    if (this.destroyed || this.playbackGen !== gen || this.idleDispatched) return;
+    this.idleDispatched = true;
+    if (this.idleTimer !== null) {
+      window.clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    this.streamFinished = false;
+    this.onLevel?.(0);
+    this.onIdle?.();
   }
 
   enqueue(pcm: Int16Array, sampleRate = 24000): void {
     if (this.destroyed || pcm.length === 0) return;
     const ctx = this.ensureContext();
+    const gen = this.playbackGen;
 
     const floatData = new Float32Array(pcm.length);
     let sumSq = 0;
@@ -66,10 +85,11 @@ export class PCMStreamPlayer {
 
     src.onended = () => {
       this.activeSources.delete(src);
+      if (this.playbackGen !== gen) return;
       if (this.activeSources.size === 0) {
         this.onLevel?.(0);
         if (this.streamFinished && !this.destroyed) {
-          this.onIdle?.();
+          this.completeIfNeeded(gen);
         }
       }
     };
@@ -79,10 +99,22 @@ export class PCMStreamPlayer {
 
   markStreamFinished(): void {
     this.streamFinished = true;
-    if (this.activeSources.size === 0 && !this.destroyed) {
-      this.onLevel?.(0);
-      this.onIdle?.();
+    const gen = this.playbackGen;
+    if (this.idleTimer !== null) {
+      window.clearTimeout(this.idleTimer);
+      this.idleTimer = null;
     }
+    if (this.activeSources.size === 0 && !this.destroyed) {
+      this.completeIfNeeded(gen);
+      return;
+    }
+    const remainingMs =
+      this.ctx && this.ctx.state !== 'closed'
+        ? Math.max(250, (this.nextStartTime - this.ctx.currentTime) * 1000 + 500)
+        : 600;
+    this.idleTimer = window.setTimeout(() => {
+      this.completeIfNeeded(gen);
+    }, remainingMs);
   }
 
   isPlaying(): boolean {
@@ -90,7 +122,13 @@ export class PCMStreamPlayer {
   }
 
   stop(): void {
+    this.playbackGen += 1;
+    this.idleDispatched = true;
     this.streamFinished = false;
+    if (this.idleTimer !== null) {
+      window.clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
     for (const src of this.activeSources) {
       try {
         src.onended = null;
@@ -140,12 +178,15 @@ export class VoiceVADController {
   private capturingEnabled = true;
   private destroyed = false;
 
-  // Speech state machine
+  // Adaptive speech state machine
   private inSpeech = false;
   private speechAccumMs = 0;
   private silenceAccumMs = 0;
   private utteranceMs = 0;
   private bargeAccumMs = 0;
+  private cooldownRemainingMs = 0;
+  private noiseFloor = 0.008;
+  private peakUtteranceRMS = 0;
 
   private preRoll: Float32Array[] = [];
   private preRollSamples = 0;
@@ -153,13 +194,11 @@ export class VoiceVADController {
   private utteranceSamples = 0;
 
   private readonly callbacks: VoiceVADCallbacks;
-  private readonly speechThreshold = 0.018;
-  private readonly silenceThreshold = 0.012;
-  private readonly bargeInThreshold = 0.042;
-  private readonly speechStartMs = 180;
-  private readonly silenceEndMs = 950;
-  private readonly bargeStartMs = 280;
-  private readonly maxUtteranceMs = 45000;
+  private readonly speechStartMs = 150;
+  private readonly silenceEndMs = 850;
+  private readonly bargeStartMs = 260;
+  private readonly maxUtteranceMs = 30000;
+  private readonly cooldownMs = 300;
   private readonly preRollMs = 300;
 
   constructor(callbacks: VoiceVADCallbacks) {
@@ -236,6 +275,16 @@ export class VoiceVADController {
     }
   }
 
+  resumeListeningWithCooldown(): void {
+    this.bargeInMode = false;
+    this.bargeAccumMs = 0;
+    this.capturingEnabled = true;
+    this.cooldownRemainingMs = this.cooldownMs;
+    this.resetUtterance();
+    this.preRoll = [];
+    this.preRollSamples = 0;
+  }
+
   forceCommit(): void {
     if (this.inSpeech && this.utteranceSamples > 0) {
       this.commitUtterance();
@@ -251,6 +300,7 @@ export class VoiceVADController {
     this.speechAccumMs = 0;
     this.silenceAccumMs = 0;
     this.utteranceMs = 0;
+    this.peakUtteranceRMS = 0;
     this.utteranceChunks = [];
     this.utteranceSamples = 0;
     this.callbacks.onSpeechState?.(false);
@@ -300,13 +350,15 @@ export class VoiceVADController {
     if (this.bargeInMode) {
       const copy = new Float32Array(input);
       this.pushPreRoll(copy);
-      if (rms >= this.bargeInThreshold) {
+      const bargeThreshold = Math.max(0.036, Math.min(0.09, this.noiseFloor * 2.8 + 0.014));
+      if (rms >= bargeThreshold) {
         this.bargeAccumMs += blockMs;
         if (this.bargeAccumMs >= this.bargeStartMs) {
           this.bargeAccumMs = 0;
           this.bargeInMode = false;
           this.capturingEnabled = true;
           this.inSpeech = true;
+          this.peakUtteranceRMS = Math.max(rms, bargeThreshold);
           this.utteranceChunks = [...this.preRoll];
           this.utteranceSamples = this.preRollSamples;
           this.utteranceMs = (this.preRollSamples / this.sampleRate) * 1000;
@@ -322,18 +374,37 @@ export class VoiceVADController {
 
     if (!this.capturingEnabled) return;
 
-    this.callbacks.onLevel?.(Math.min(1, rms * 8.0));
+    if (this.cooldownRemainingMs > 0) {
+      this.cooldownRemainingMs = Math.max(0, this.cooldownRemainingMs - blockMs);
+      if (rms < 0.06) {
+        const alpha = rms < this.noiseFloor ? 0.2 : 0.05;
+        this.noiseFloor = Math.min(0.055, Math.max(0.002, this.noiseFloor * (1 - alpha) + rms * alpha));
+      }
+      this.callbacks.onLevel?.(0);
+      return;
+    }
+
+    const speechStartThreshold = Math.max(0.014, Math.min(0.08, this.noiseFloor * 2.4 + 0.008));
+    const silenceFloorThreshold = Math.max(0.008, Math.min(0.06, this.noiseFloor * 1.45 + 0.004));
+    const normalized = Math.min(1, Math.max(0, (rms - this.noiseFloor * 0.8) * 10));
+    this.callbacks.onLevel?.(normalized);
+
     const copy = new Float32Array(input);
 
     if (!this.inSpeech) {
+      if (rms < speechStartThreshold) {
+        const alpha = rms < this.noiseFloor ? 0.14 : 0.03;
+        this.noiseFloor = Math.min(0.055, Math.max(0.002, this.noiseFloor * (1 - alpha) + rms * alpha));
+      }
       this.pushPreRoll(copy);
       if (!this.autoVAD) return;
-      if (rms >= this.speechThreshold) {
+      if (rms >= speechStartThreshold) {
         this.speechAccumMs += blockMs;
         if (this.speechAccumMs >= this.speechStartMs) {
           this.inSpeech = true;
           this.speechAccumMs = 0;
           this.silenceAccumMs = 0;
+          this.peakUtteranceRMS = Math.max(rms, speechStartThreshold);
           this.utteranceChunks = [...this.preRoll];
           this.utteranceSamples = this.preRollSamples;
           this.utteranceMs = (this.preRollSamples / this.sampleRate) * 1000;
@@ -348,6 +419,7 @@ export class VoiceVADController {
     this.utteranceChunks.push(copy);
     this.utteranceSamples += copy.length;
     this.utteranceMs += blockMs;
+    this.peakUtteranceRMS = Math.max(this.peakUtteranceRMS * 0.995, rms);
 
     if (this.utteranceMs >= this.maxUtteranceMs) {
       this.commitUtterance();
@@ -356,7 +428,8 @@ export class VoiceVADController {
 
     if (!this.autoVAD) return;
 
-    if (rms < this.silenceThreshold) {
+    const dynamicSilenceThreshold = Math.max(silenceFloorThreshold, Math.min(0.055, this.peakUtteranceRMS * 0.3));
+    if (rms < dynamicSilenceThreshold) {
       this.silenceAccumMs += blockMs;
       if (this.silenceAccumMs >= this.silenceEndMs) {
         this.commitUtterance();

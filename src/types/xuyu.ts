@@ -35,6 +35,25 @@ export interface VoicesResponse {
   voices: VoiceOption[];
 }
 
+export interface MediaTrack {
+  id: string;
+  title: string;
+  artist: string;
+  duration: number;
+  cover_url: string;
+  source: string;
+  mime: string;
+  stream_path: string;
+}
+
+export interface MediaCommand {
+  seq: number;
+  action: 'play' | 'enqueue' | 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'volume' | 'seek' | string;
+  track?: MediaTrack;
+  volume?: number;
+  position?: number;
+}
+
 export interface FileMeta {
   width?: number;
   height?: number;

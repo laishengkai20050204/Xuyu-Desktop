@@ -7,8 +7,10 @@ import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { Composer } from './Composer';
 import { Mascot } from './Mascot';
+import { MediaMiniBar } from './MediaMiniBar';
 import { MessageBubble } from './MessageBubble';
 import { VoiceCallOverlay } from './VoiceCallOverlay';
+import type { MediaCommand } from '../types/xuyu';
 
 function dirBaseName(p: string): string {
   const trimmed = p.replace(/[\\/]+$/, '');
@@ -47,6 +49,7 @@ export const ChatView: React.FC = () => {
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [dirMenuOpen, setDirMenuOpen] = useState(false);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
+  const [incomingMediaCmds, setIncomingMediaCmds] = useState<MediaCommand[]>([]);
   const dirMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Native Tauri drag-and-drop (WebView2 swallows HTML5 drop events when dragDropEnabled is true)
@@ -167,6 +170,12 @@ export const ChatView: React.FC = () => {
 
   return (
     <main className="relative flex min-w-0 flex-1 flex-col" style={{ backgroundColor: 'var(--bg)' }}>
+      {/* Built-in Streaming Media Player */}
+      <MediaMiniBar
+        incomingCommands={incomingMediaCmds}
+        onCommandsConsumed={() => setIncomingMediaCmds([])}
+      />
+
       {/* Error Banner */}
       {errorBanner && (
         <div className="mx-auto mt-3 w-full max-w-[820px] px-5">
@@ -426,7 +435,12 @@ export const ChatView: React.FC = () => {
         onOpenVoiceCall={() => setVoiceCallOpen(true)}
       />
 
-      {voiceCallOpen && <VoiceCallOverlay onClose={() => setVoiceCallOpen(false)} />}
+      {voiceCallOpen && (
+        <VoiceCallOverlay
+          onClose={() => setVoiceCallOpen(false)}
+          onMediaCommands={(cmds) => setIncomingMediaCmds(cmds)}
+        />
+      )}
     </main>
   );
 };

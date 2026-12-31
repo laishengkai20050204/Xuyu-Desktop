@@ -1,25 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   ChevronDown,
+  ChevronUp,
   Hand,
+  Loader2,
   Mic,
   MicOff,
   PhoneOff,
   Radio,
   Send,
   Volume2,
-  X,
+  Wrench,
+  XCircle,
 } from 'lucide-react';
 import { xuyuAPI } from '../api/xuyu';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
-import type { VoiceOption } from '../types/xuyu';
+import type { MediaCommand, VoiceOption } from '../types/xuyu';
 import { PCMStreamPlayer, VoiceVADController } from '../utils/voiceEngine';
 
 type CallPhase = 'connecting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
 
 const FALLBACK_VOICES: VoiceOption[] = [
   { id: 'longxiaoxia_v3', name: '晓夏', description: '温润亲切 · 女声' },
+  { id: 'longanwen_v3', name: '安温', description: '自然对话 · 女声' },
   { id: 'longxiaochun_v3', name: '晓淳', description: '知性柔和 · 女声' },
   { id: 'longyue_v3', name: '龙悦', description: '轻快自然 · 女声' },
   { id: 'longwan_v3', name: '龙婉', description: '温柔舒缓 · 女声' },
@@ -31,9 +36,10 @@ const FALLBACK_VOICES: VoiceOption[] = [
 
 interface VoiceCallOverlayProps {
   onClose: () => void;
+  onMediaCommands?: (commands: MediaCommand[]) => void;
 }
 
-export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose }) => {
+export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onMediaCommands }) => {
   const models = useSettingsStore((s) => s.models);
   const model = useSettingsStore((s) => s.model);
   const voiceId = useSettingsStore((s) => s.voiceId);
@@ -42,7 +48,11 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose }) =
 
   const sendVoiceMessage = useChatStore((s) => s.sendVoiceMessage);
   const stopActiveRun = useChatStore((s) => s.stopActiveRun);
+  const activeConvId = useChatStore((s) => s.activeConvId);
+  const messagesByConv = useChatStore((s) => s.messagesByConv);
 
+  const [minimized, setMinimized] = useState(false);
+  const [lastTurnRunId, setLastTurnRunId] = useState<string | null>(null);
   const [phase, setPhase] = useState<CallPhase>('connecting');
   const [statusNote, setStatusNote] = useState('');
   const [errorText, setErrorText] = useState('');
@@ -87,8 +97,7 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose }) =
     if (!mountedRef.current) return;
     activeRunIdRef.current = null;
     setStatusNote('');
-    vadRef.current?.setBargeInMode(false);
-    vadRef.current?.setCapturing(true);
+    vadRef.current?.resumeListeningWithCooldown();
     setCallPhase('listening');
   }, [setCallPhase]);
 
@@ -149,6 +158,7 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose }) =
       const ac = new AbortController();
       abortRef.current = ac;
       activeRunIdRef.current = sent.runId;
+      setLastTurnRunId(sent.runId);
       let sawAudio = false;
       let streamDone = false;
 
@@ -179,9 +189,14 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose }) =
             }
             playerRef.current?.enqueue(pcm, sr);
           },
+          onMedia: (cmds) => {
+            if (!mountedRef.current || ac.signal.aborted) return;
+            onMediaCommands?.(cmds);
+          },
           onDone: (payload) => {
             if (!mountedRef.current || ac.signal.aborted) return;
             streamDone = true;
+            activeRunIdRef.current = null;
             if (payload.content) setAssistantSubtitle(payload.content);
             if (payload.error) setErrorText(payload.error);
             if (sawAudio) {
@@ -196,6 +211,7 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose }) =
           },
         });
         if (!streamDone && !ac.signal.aborted && mountedRef.current) {
+          activeRunIdRef.current = null;
           if (sawAudio) {
             playerRef.current?.markStreamFinished();
           } else {
@@ -370,6 +386,107 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose }) =
 
   const orbScale = 1 + Math.min(0.28, level * 0.28) + (phase === 'thinking' ? 0.04 : 0);
 
+  const currentTurnMsg = useMemo(() => {
+    if (!lastTurnRunId || !activeConvId) return null;
+    const list = messagesByConv[activeConvId] || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].run_id === lastTurnRunId) return list[i];
+    }
+    return null;
+  }, [activeConvId, lastTurnRunId, messagesByConv]);
+
+  const toolSteps = useMemo(() => {
+    if (!currentTurnMsg) return [];
+    const fromTrace = (currentTurnMsg.trace || []).filter((t) => t.kind === 'step');
+    if (fromTrace.length > 0) return fromTrace;
+    return currentTurnMsg.steps || [];
+  }, [currentTurnMsg]);
+
+  const turnCards = currentTurnMsg?.cards || [];
+  const turnArtifacts = currentTurnMsg?.artifacts || [];
+
+  if (minimized) {
+    return (
+      <div
+        className="fixed bottom-[126px] right-6 z-40 flex items-center gap-2.5 rounded-2xl border px-3 py-2 backdrop-blur-xl animate-fade-up"
+        style={{
+          backgroundColor: 'var(--surface)',
+          borderColor: 'var(--hairline)',
+          boxShadow: 'var(--shadow-lg)',
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setMinimized(false)}
+          className="flex items-center gap-2.5 text-left"
+          title="展开语音通话"
+        >
+          <div
+            className="flex h-8 w-8 items-center justify-center rounded-full"
+            style={{ backgroundColor: muted ? 'var(--surface-subtle)' : 'var(--ink)', color: 'var(--bg)' }}
+          >
+            <div className="flex items-end gap-[2px] h-3.5">
+              {[0.6, 1.0, 0.7].map((w, idx) => (
+                <span
+                  key={idx}
+                  className="w-[2.5px] rounded-full transition-all duration-75"
+                  style={{
+                    height: `${Math.max(4, Math.round(5 + level * 11 * w))}px`,
+                    backgroundColor: muted ? 'var(--tertiary-ink)' : 'var(--bg)',
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+          <div className="max-w-[180px]">
+            <div className="truncate text-[12.5px] font-medium" style={{ color: 'var(--ink)' }}>
+              {phaseLabel}
+            </div>
+            <div className="text-[10.5px]" style={{ color: 'var(--tertiary-ink)' }}>
+              点击展开通话
+            </div>
+          </div>
+          <ChevronUp className="h-3.5 w-3.5 opacity-60" style={{ color: 'var(--secondary-ink)' }} />
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleMute}
+          className="flex h-8 w-8 items-center justify-center rounded-full border hover:bg-[var(--surface-subtle)]"
+          style={{ borderColor: 'var(--hairline)', color: 'var(--ink)' }}
+          title={muted ? '取消静音' : '静音'}
+        >
+          {muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleCenterAction}
+          disabled={phase === 'connecting' || phase === 'transcribing' || phase === 'error'}
+          className="flex h-8 w-8 items-center justify-center rounded-full border hover:bg-[var(--surface-subtle)] disabled:opacity-40"
+          style={{ borderColor: 'var(--hairline)', color: 'var(--ink)' }}
+          title={phase === 'speaking' || phase === 'thinking' ? '打断' : '说完发送'}
+        >
+          {phase === 'speaking' || phase === 'thinking' ? (
+            <Hand className="h-3.5 w-3.5" />
+          ) : (
+            <Send className="h-3.5 w-3.5" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleHangUp}
+          className="flex h-8 w-8 items-center justify-center rounded-full"
+          style={{ backgroundColor: 'var(--destructive)', color: '#fff' }}
+          title="挂断"
+        >
+          <PhoneOff className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col backdrop-blur-xl animate-fade-up"
@@ -479,12 +596,13 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose }) =
 
           <button
             type="button"
-            onClick={handleHangUp}
-            className="flex h-8.5 w-8.5 items-center justify-center rounded-full border transition-colors hover:bg-[var(--surface-subtle)]"
-            style={{ borderColor: 'var(--hairline)', color: 'var(--secondary-ink)' }}
-            title="结束通话 (Esc)"
+            onClick={() => setMinimized(true)}
+            className="flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] transition-colors hover:bg-[var(--surface-subtle)]"
+            style={{ borderColor: 'var(--hairline)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
+            title="最小化到对话界面（保持通话）"
           >
-            <X className="h-4 w-4" />
+            <ChevronDown className="h-3.5 w-3.5" />
+            <span>对话</span>
           </button>
         </div>
       </div>
@@ -554,6 +672,65 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose }) =
             }}
           >
             {errorText}
+          </div>
+        )}
+
+        {/* Live Tool Steps & Cards */}
+        {(toolSteps.length > 0 || turnCards.length > 0 || turnArtifacts.length > 0) && (
+          <div className="mt-5 flex w-full max-w-[560px] flex-col gap-2">
+            {toolSteps.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setMinimized(true)}
+                className="flex w-full flex-col gap-1.5 rounded-xl border px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)]"
+                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--hairline)' }}
+              >
+                <div className="flex items-center justify-between text-[12px] font-medium" style={{ color: 'var(--ink)' }}>
+                  <span className="flex items-center gap-1.5">
+                    <Wrench className="h-3.5 w-3.5 opacity-75" />
+                    工具调用 · {toolSteps.length} 步
+                  </span>
+                  <span style={{ color: 'var(--secondary-ink)' }}>去对话查看 ›</span>
+                </div>
+                {toolSteps.slice(-3).map((step, idx) => (
+                  <div key={step.id || idx} className="flex items-center gap-2 text-[11.5px]">
+                    {step.running ? (
+                      <Loader2 className="h-3 w-3 shrink-0 animate-spin opacity-70" />
+                    ) : step.failed ? (
+                      <XCircle className="h-3 w-3 shrink-0 text-red-500" />
+                    ) : (
+                      <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
+                    )}
+                    <span className="shrink-0 font-medium" style={{ color: 'var(--ink)' }}>
+                      {step.name}
+                    </span>
+                    {step.detail && (
+                      <span className="truncate" style={{ color: 'var(--tertiary-ink)' }}>
+                        {step.detail}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </button>
+            )}
+
+            {(turnCards.length > 0 || turnArtifacts.length > 0) && (
+              <button
+                type="button"
+                onClick={() => setMinimized(true)}
+                className="flex w-full items-center justify-between rounded-xl border px-3.5 py-2 text-[12px] font-medium transition-colors hover:bg-[var(--surface-subtle)]"
+                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border-focus)', color: 'var(--ink)' }}
+              >
+                <span className="truncate">
+                  {turnCards.length > 0
+                    ? `交互卡片：${turnCards[0].title}${turnCards.length > 1 ? ` 等 ${turnCards.length} 张` : ''}`
+                    : `已生成 ${turnArtifacts.length} 个工件`}
+                </span>
+                <span className="ml-2 shrink-0" style={{ color: 'var(--secondary-ink)' }}>
+                  去对话操作 ›
+                </span>
+              </button>
+            )}
           </div>
         )}
 
