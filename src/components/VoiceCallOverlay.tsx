@@ -18,7 +18,7 @@ import { xuyuAPI } from '../api/xuyu';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import type { MediaCommand, VoiceOption } from '../types/xuyu';
-import { PCMStreamPlayer, VoiceVADController } from '../utils/voiceEngine';
+import { FullDuplexMicStreamer, PCMStreamPlayer, VoiceWSClient } from '../utils/voiceEngine';
 
 type CallPhase = 'connecting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
 
@@ -46,8 +46,8 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
   const setVoiceId = useSettingsStore((s) => s.setVoiceId);
   const getAPICtx = useSettingsStore((s) => s.getAPICtx);
 
-  const sendVoiceMessage = useChatStore((s) => s.sendVoiceMessage);
-  const stopActiveRun = useChatStore((s) => s.stopActiveRun);
+  const selectConversation = useChatStore((s) => s.selectConversation);
+  const refreshConversations = useChatStore((s) => s.refreshConversations);
   const activeConvId = useChatStore((s) => s.activeConvId);
   const messagesByConv = useChatStore((s) => s.messagesByConv);
 
@@ -65,14 +65,19 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
   const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
   const [level, setLevel] = useState(0);
 
-  const vadRef = useRef<VoiceVADController | null>(null);
+  const micRef = useRef<FullDuplexMicStreamer | null>(null);
+  const wsRef = useRef<VoiceWSClient | null>(null);
   const playerRef = useRef<PCMStreamPlayer | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const activeRunIdRef = useRef<string | null>(null);
+  const activeTurnIdRef = useRef(0);
+  const playbackTurnIdRef = useRef(0);
   const mountedRef = useRef(true);
   const voiceIdRef = useRef(voiceId);
   const phaseRef = useRef<CallPhase>('connecting');
   const voiceMenuRef = useRef<HTMLDivElement | null>(null);
+  const onMediaRef = useRef(onMediaCommands);
+  useEffect(() => {
+    onMediaRef.current = onMediaCommands;
+  }, [onMediaCommands]);
 
   useEffect(() => {
     voiceIdRef.current = voiceId;
@@ -93,164 +98,18 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
     [voices, voiceId],
   );
 
-  const resumeListening = useCallback(() => {
-    if (!mountedRef.current) return;
-    activeRunIdRef.current = null;
-    setStatusNote('');
-    vadRef.current?.resumeListeningWithCooldown();
-    setCallPhase('listening');
-  }, [setCallPhase]);
-
-  const cancelCurrentTurn = useCallback(
-    (stopBackendRun: boolean) => {
-      abortRef.current?.abort();
-      abortRef.current = null;
-      playerRef.current?.stop();
-      const rid = activeRunIdRef.current;
-      activeRunIdRef.current = null;
-      if (stopBackendRun && rid) {
-        void stopActiveRun(rid);
-      }
-    },
-    [stopActiveRun],
-  );
-
-  const handleUtterance = useCallback(
-    async (wavBytes: Uint8Array) => {
-      if (!mountedRef.current) return;
-      cancelCurrentTurn(false);
-      vadRef.current?.setCapturing(false);
-      vadRef.current?.setBargeInMode(false);
-      setErrorText('');
-      setAssistantSubtitle('');
-      setStatusNote('');
-      setCallPhase('transcribing');
-
-      const ctx = getAPICtx();
-      let transcript = '';
-      try {
-        transcript = await xuyuAPI.transcribeAudio(ctx, wavBytes, 'audio/wav');
-      } catch (e) {
-        if (!mountedRef.current) return;
-        setErrorText((e as Error).message || '语音识别失败，请再说一次。');
-        resumeListening();
-        return;
-      }
-
-      if (!mountedRef.current) return;
-      if (!transcript.trim()) {
-        resumeListening();
-        return;
-      }
-
-      setUserSubtitle(transcript);
-      setCallPhase('thinking');
-      setStatusNote('正在思考…');
-
-      const sent = await sendVoiceMessage(transcript);
-      if (!mountedRef.current) return;
-      if (!sent?.runId) {
-        setErrorText('消息发送失败，请检查网络或模型配置。');
-        resumeListening();
-        return;
-      }
-
-      const ac = new AbortController();
-      abortRef.current = ac;
-      activeRunIdRef.current = sent.runId;
-      setLastTurnRunId(sent.runId);
-      let sawAudio = false;
-      let streamDone = false;
-
-      playerRef.current?.beginStream();
-      vadRef.current?.setBargeInMode(true);
-
-      try {
-        await xuyuAPI.streamRunVoice(ctx, sent.runId, {
-          voice: voiceIdRef.current,
-          rate: 1.0,
-          signal: ac.signal,
-          onProgress: (label) => {
-            if (!mountedRef.current || ac.signal.aborted) return;
-            if (label && phaseRef.current === 'thinking') {
-              setStatusNote(label);
-            }
-          },
-          onText: (_delta, full) => {
-            if (!mountedRef.current || ac.signal.aborted) return;
-            setAssistantSubtitle(full);
-          },
-          onAudioPCM: (pcm, sr) => {
-            if (!mountedRef.current || ac.signal.aborted) return;
-            if (!sawAudio) {
-              sawAudio = true;
-              setStatusNote('');
-              setCallPhase('speaking');
-            }
-            playerRef.current?.enqueue(pcm, sr);
-          },
-          onMedia: (cmds) => {
-            if (!mountedRef.current || ac.signal.aborted) return;
-            onMediaCommands?.(cmds);
-          },
-          onDone: (payload) => {
-            if (!mountedRef.current || ac.signal.aborted) return;
-            streamDone = true;
-            activeRunIdRef.current = null;
-            if (payload.content) setAssistantSubtitle(payload.content);
-            if (payload.error) setErrorText(payload.error);
-            if (sawAudio) {
-              playerRef.current?.markStreamFinished();
-            } else {
-              resumeListening();
-            }
-          },
-          onError: (msg) => {
-            if (!mountedRef.current || ac.signal.aborted) return;
-            setErrorText(msg);
-          },
-        });
-        if (!streamDone && !ac.signal.aborted && mountedRef.current) {
-          activeRunIdRef.current = null;
-          if (sawAudio) {
-            playerRef.current?.markStreamFinished();
-          } else {
-            resumeListening();
-          }
-        }
-      } catch (e) {
-        if (ac.signal.aborted || !mountedRef.current) return;
-        setErrorText((e as Error).message || '实时语音流中断');
-        playerRef.current?.stop();
-        resumeListening();
-      }
-    },
-    [cancelCurrentTurn, getAPICtx, resumeListening, sendVoiceMessage, setCallPhase],
-  );
-
-  // Store latest callback in ref so VAD never binds stale closure
-  const utteranceHandlerRef = useRef(handleUtterance);
-  useEffect(() => {
-    utteranceHandlerRef.current = handleUtterance;
-  }, [handleUtterance]);
-
-  const bargeInHandlerRef = useRef(() => {
-    cancelCurrentTurn(true);
-    setStatusNote('');
-    setCallPhase('listening');
-  });
-  useEffect(() => {
-    bargeInHandlerRef.current = () => {
-      cancelCurrentTurn(true);
-      setStatusNote('');
-      setCallPhase('listening');
-    };
-  }, [cancelCurrentTurn, setCallPhase]);
+  const cancelCurrentTurn = useCallback((notifyServer: boolean) => {
+    if (notifyServer) {
+      wsRef.current?.sendInterrupt();
+    }
+    playerRef.current?.stop();
+    activeTurnIdRef.current = 0;
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
-
     const ctx = getAPICtx();
+
     void xuyuAPI
       .listVoices(ctx)
       .then((res) => {
@@ -269,31 +128,121 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
         }
       },
       onIdle: () => {
-        if (mountedRef.current && (phaseRef.current === 'speaking' || phaseRef.current === 'thinking')) {
-          resumeListening();
+        if (!mountedRef.current) return;
+        wsRef.current?.sendPlaybackDone(playbackTurnIdRef.current);
+        if (phaseRef.current === 'speaking') {
+          setCallPhase('listening');
         }
       },
     });
     playerRef.current = player;
 
-    const vad = new VoiceVADController({
-      onUtterance: (wav) => void utteranceHandlerRef.current(wav),
-      onBargeIn: () => bargeInHandlerRef.current(),
-      onSpeechState: (spk) => {
-        if (mountedRef.current) setUserSpeaking(spk);
-      },
+    const ws = new VoiceWSClient((ev) => {
+      if (!mountedRef.current) return;
+      switch (ev.type) {
+        case 'ready':
+          ws.sendConfig({
+            conv_id: activeConvId || '',
+            model,
+            voice: voiceIdRef.current,
+            auto_vad: true,
+            muted: false,
+            client_device: 'Desktop',
+          });
+          if (!ev.tts_enabled) {
+            setErrorText('后端暂未启用阿里云百炼语音合成，将仅显示字幕。');
+          }
+          break;
+        case 'vad':
+          setUserSpeaking(ev.speaking);
+          break;
+        case 'user_partial':
+          if (ev.text) setUserSubtitle(ev.text);
+          break;
+        case 'user_final':
+          setErrorText('');
+          setUserSubtitle(ev.text);
+          setAssistantSubtitle('');
+          setStatusNote('正在思考…');
+          activeTurnIdRef.current = ev.turn_id;
+          playbackTurnIdRef.current = ev.turn_id;
+          setLastTurnRunId(ev.run_id);
+          setCallPhase('thinking');
+          player.beginStream();
+          if (ev.conv_id) {
+            void selectConversation(ev.conv_id);
+          }
+          break;
+        case 'barge_in':
+          if (ev.turn_id === 0 || ev.turn_id === activeTurnIdRef.current) {
+            player.stop();
+            setStatusNote('');
+            setCallPhase('listening');
+          }
+          break;
+        case 'progress':
+          if (ev.turn_id === activeTurnIdRef.current && phaseRef.current === 'thinking' && ev.label) {
+            setStatusNote(ev.label);
+          }
+          break;
+        case 'assistant_text':
+          if (ev.turn_id === activeTurnIdRef.current) {
+            setAssistantSubtitle(ev.full);
+          }
+          break;
+        case 'audio':
+          if (ev.turn_id === activeTurnIdRef.current) {
+            if (phaseRef.current !== 'speaking') {
+              setStatusNote('');
+              setCallPhase('speaking');
+              playbackTurnIdRef.current = ev.turn_id;
+            }
+            player.enqueue(ev.pcm, ev.sample_rate);
+          }
+          break;
+        case 'media':
+          onMediaRef.current?.(ev.commands);
+          break;
+        case 'assistant_done':
+          if (ev.turn_id === activeTurnIdRef.current) {
+            if (ev.content) setAssistantSubtitle(ev.content);
+            if (ev.error) setErrorText(ev.error);
+            if (phaseRef.current === 'speaking') {
+              player.markStreamFinished();
+            } else {
+              ws.sendPlaybackDone(ev.turn_id);
+              setStatusNote('');
+              setCallPhase('listening');
+            }
+            if (ev.conv_id) {
+              void selectConversation(ev.conv_id);
+              void refreshConversations();
+            }
+          }
+          break;
+        case 'error':
+          if (ev.message) setErrorText(ev.message);
+          break;
+        case 'closed':
+          setErrorText(ev.reason ? `全双工连接已断开：${ev.reason}` : '全双工连接已断开，请挂断重拨。');
+          setCallPhase('error');
+          break;
+      }
+    });
+    wsRef.current = ws;
+    ws.connect(ctx.baseURL, ctx.token);
+
+    const mic = new FullDuplexMicStreamer({
+      onPCMFrame: (buf) => ws.sendPCM(buf),
       onLevel: (lv) => {
-        if (mountedRef.current && phaseRef.current === 'listening') {
+        if (mountedRef.current && (phaseRef.current === 'listening' || phaseRef.current === 'speaking')) {
           setLevel(lv);
         }
       },
-      onError: (msg) => {
-        if (mountedRef.current) setErrorText(msg);
-      },
     });
-    vadRef.current = vad;
+    micRef.current = mic;
 
-    void vad
+    void mic
       .start()
       .then(() => {
         if (mountedRef.current) setCallPhase('listening');
@@ -306,12 +255,10 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
 
     return () => {
       mountedRef.current = false;
-      abortRef.current?.abort();
-      const rid = activeRunIdRef.current;
-      activeRunIdRef.current = null;
-      if (rid) void stopActiveRun(rid);
-      vad.destroy();
-      vadRef.current = null;
+      ws.close();
+      wsRef.current = null;
+      mic.destroy();
+      micRef.current = null;
       player.destroy();
       playerRef.current = null;
     };
@@ -342,27 +289,30 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
   const handleToggleMute = () => {
     const next = !muted;
     setMuted(next);
-    vadRef.current?.setMuted(next);
+    micRef.current?.setMuted(next);
+    wsRef.current?.sendMute(next);
     if (next) setLevel(0);
   };
 
   const handleToggleAutoVAD = () => {
     const next = !autoVAD;
     setAutoVAD(next);
-    vadRef.current?.setAutoVAD(next);
+    wsRef.current?.sendConfig({ auto_vad: next });
   };
 
   const handleCenterAction = () => {
     if (phase === 'speaking' || phase === 'thinking') {
       cancelCurrentTurn(true);
-      resumeListening();
+      setStatusNote('');
+      setCallPhase('listening');
     } else if (phase === 'listening') {
-      vadRef.current?.forceCommit();
+      wsRef.current?.sendCommit();
     }
   };
 
   const handleHangUp = () => {
     cancelCurrentTurn(true);
+    wsRef.current?.close();
     onClose();
   };
 
@@ -372,13 +322,13 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
       case 'connecting':
         return '正在连接麦克风…';
       case 'listening':
-        return userSpeaking ? '正在聆听你说的话…' : autoVAD ? '聆听中 · 说完自动发送' : '聆听中 · 点中间发送';
+        return userSpeaking ? '正在聆听你说的话…' : autoVAD ? '全双工聆听中 · 随时开口' : '聆听中 · 点中间发送';
       case 'transcribing':
         return '正在识别语音…';
       case 'thinking':
-        return statusNote || '正在思考…';
+        return statusNote ? `${statusNote} · 可随时补充` : '正在思考 · 可随时补充';
       case 'speaking':
-        return '絮语正在说话 · 开口或轻点打断';
+        return '絮语正在说话 · 随时开口或轻点打断';
       case 'error':
         return '麦克风不可用';
     }
@@ -551,6 +501,7 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
                       type="button"
                       onClick={() => {
                         setVoiceId(v.id);
+                        wsRef.current?.sendConfig({ voice: v.id });
                         setVoiceMenuOpen(false);
                       }}
                       className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-subtle)]"
