@@ -18,11 +18,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { isTauriRuntime } from '../api/transport';
-import { xuyuAPI } from '../api/xuyu';
 import { useChatStore } from '../store/useChatStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import type { ThinkingEffort } from '../types/xuyu';
-import { startAudioRecording, type AudioRecorderSession } from '../utils/audioRecorder';
+import { FullDuplexMicStreamer, VoiceWSClient } from '../utils/voiceEngine';
 import { formatBytes } from '../utils/format';
 
 interface ComposerProps {
@@ -82,11 +81,15 @@ export const Composer: React.FC<ComposerProps> = ({
   const [artifactOpen, setArtifactOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
 
-  // Voice recording state
+  // Unified WebSocket dictation state (mode: "dictate")
   const [recording, setRecording] = useState(false);
   const [recSec, setRecSec] = useState(0);
   const [transcribing, setTranscribing] = useState(false);
-  const recorderRef = useRef<AudioRecorderSession | null>(null);
+  const micRef = useRef<FullDuplexMicStreamer | null>(null);
+  const dictateWSRef = useRef<VoiceWSClient | null>(null);
+  const dictateBaseTextRef = useRef('');
+  const dictatePartialRef = useRef('');
+  const dictateTimerRef = useRef<number | null>(null);
   const recTimerRef = useRef<number | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -134,7 +137,9 @@ export const Composer: React.FC<ComposerProps> = ({
   useEffect(() => {
     return () => {
       if (recTimerRef.current) window.clearInterval(recTimerRef.current);
-      recorderRef.current?.cancel();
+      if (dictateTimerRef.current) window.clearTimeout(dictateTimerRef.current);
+      micRef.current?.destroy();
+      dictateWSRef.current?.close();
     };
   }, []);
 
@@ -187,56 +192,103 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
+  const cleanupDictation = () => {
+    if (recTimerRef.current) {
+      window.clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    if (dictateTimerRef.current) {
+      window.clearTimeout(dictateTimerRef.current);
+      dictateTimerRef.current = null;
+    }
+    micRef.current?.destroy();
+    micRef.current = null;
+    dictateWSRef.current?.close();
+    dictateWSRef.current = null;
+  };
+
+  const finalizeDictationText = (raw: string) => {
+    cleanupDictation();
+    setRecording(false);
+    setRecSec(0);
+    setTranscribing(false);
+    const base = dictateBaseTextRef.current;
+    const cleaned = (raw || dictatePartialRef.current || '').trim();
+    dictatePartialRef.current = '';
+    if (cleaned) {
+      setText(base ? `${base} ${cleaned}` : cleaned);
+      textareaRef.current?.focus();
+    } else {
+      setText(base);
+      showToast('未识别到有效语音内容', 'info');
+    }
+  };
+
   const handleToggleRecord = async () => {
     if (transcribing) return;
     if (recording) {
-      const session = recorderRef.current;
-      recorderRef.current = null;
       if (recTimerRef.current) {
         window.clearInterval(recTimerRef.current);
         recTimerRef.current = null;
       }
+      micRef.current?.destroy();
+      micRef.current = null;
       setRecording(false);
       setRecSec(0);
-      if (!session) return;
       setTranscribing(true);
-      try {
-        const wav = await session.stop();
-        const recognized = await xuyuAPI.transcribeAudio(getAPICtx(), wav, 'audio/wav', text.slice(-120));
-        if (recognized) {
-          setText((prev) => (prev ? `${prev} ${recognized}` : recognized));
-          textareaRef.current?.focus();
-        } else {
-          showToast('未识别到有效语音内容', 'info');
-        }
-      } catch (e) {
-        showToast((e as Error).message, 'error');
-      } finally {
-        setTranscribing(false);
-      }
+      dictateWSRef.current?.sendCommit();
+      dictateTimerRef.current = window.setTimeout(() => {
+        finalizeDictationText(dictatePartialRef.current);
+      }, 6000);
       return;
     }
 
+    const ctx = getAPICtx();
+    dictateBaseTextRef.current = text.trim();
+    dictatePartialRef.current = '';
+    const ws = new VoiceWSClient((ev) => {
+      if (ev.type === 'user_partial' && ev.text) {
+        dictatePartialRef.current = ev.text;
+        const base = dictateBaseTextRef.current;
+        setText(base ? `${base} ${ev.text}` : ev.text);
+      } else if (ev.type === 'dictate_final') {
+        finalizeDictationText(ev.text);
+      } else if (ev.type === 'error') {
+        showToast(ev.message, 'error');
+        finalizeDictationText(dictatePartialRef.current);
+      } else if (ev.type === 'closed') {
+        if (dictateTimerRef.current) {
+          finalizeDictationText(dictatePartialRef.current);
+        }
+      }
+    });
+    ws.connect(ctx.baseURL, ctx.token);
+    ws.sendConfig({ mode: 'dictate', client_device: 'Desktop' });
+
+    const mic = new FullDuplexMicStreamer({
+      onPCMFrame: (buf) => ws.sendPCM(buf),
+    });
     try {
-      const session = await startAudioRecording();
-      recorderRef.current = session;
+      await mic.start();
+      dictateWSRef.current = ws;
+      micRef.current = mic;
       setRecSec(0);
       setRecording(true);
       recTimerRef.current = window.setInterval(() => setRecSec((s) => s + 1), 1000);
     } catch (e) {
+      ws.close();
       showToast(`无法开启麦克风：${(e as Error).message}`, 'error');
     }
   };
 
   const handleCancelRecord = () => {
-    if (recTimerRef.current) {
-      window.clearInterval(recTimerRef.current);
-      recTimerRef.current = null;
-    }
-    recorderRef.current?.cancel();
-    recorderRef.current = null;
+    dictateWSRef.current?.sendCancel();
+    cleanupDictation();
+    setText(dictateBaseTextRef.current);
+    dictatePartialRef.current = '';
     setRecording(false);
     setRecSec(0);
+    setTranscribing(false);
   };
 
   const handlePaste = (e: React.ClipboardEvent) => {

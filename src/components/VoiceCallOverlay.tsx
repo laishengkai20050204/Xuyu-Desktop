@@ -20,7 +20,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import type { MediaCommand, VoiceOption } from '../types/xuyu';
 import { FullDuplexMicStreamer, PCMStreamPlayer, VoiceWSClient } from '../utils/voiceEngine';
 
-type CallPhase = 'connecting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error';
+type CallPhase = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'error';
 
 const FALLBACK_VOICES: VoiceOption[] = [
   { id: 'longxiaoxia_v3', name: '晓夏', description: '温润亲切 · 女声' },
@@ -323,8 +323,6 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
         return '正在连接麦克风…';
       case 'listening':
         return userSpeaking ? '正在聆听你说的话…' : autoVAD ? '全双工聆听中 · 随时开口' : '聆听中 · 点中间发送';
-      case 'transcribing':
-        return '正在识别语音…';
       case 'thinking':
         return statusNote ? `${statusNote} · 可随时补充` : '正在思考 · 可随时补充';
       case 'speaking':
@@ -412,7 +410,7 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
         <button
           type="button"
           onClick={handleCenterAction}
-          disabled={phase === 'connecting' || phase === 'transcribing' || phase === 'error'}
+          disabled={phase === 'connecting' || phase === 'error'}
           className="flex h-8 w-8 items-center justify-center rounded-full border hover:bg-[var(--surface-subtle)] disabled:opacity-40"
           style={{ borderColor: 'var(--hairline)', color: 'var(--ink)' }}
           title={phase === 'speaking' || phase === 'thinking' ? '打断' : '说完发送'}
@@ -601,7 +599,7 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
                     style={{
                       height: `${barH}px`,
                       backgroundColor: muted ? 'var(--tertiary-ink)' : 'var(--bg)',
-                      opacity: phase === 'transcribing' ? 0.5 : 0.92,
+                      opacity: 0.92,
                     }}
                   />
                 );
@@ -736,7 +734,7 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
         <button
           type="button"
           onClick={handleCenterAction}
-          disabled={phase === 'connecting' || phase === 'transcribing' || phase === 'error'}
+          disabled={phase === 'connecting' || phase === 'error'}
           className="flex h-15 items-center gap-2 rounded-full border px-6 text-[13.5px] font-medium transition-all active:scale-95 disabled:opacity-40"
           style={{
             borderColor: 'var(--hairline)',
