@@ -264,7 +264,7 @@ export class VoiceWSClient {
 
     ws.onerror = () => {
       if (this.closed) return;
-      this.onEvent({ type: 'error', message: '全双工语音连接异常，请检查网络。' });
+      this.onEvent({ type: 'error', message: '语音连接异常，请检查网络。' });
     };
   }
 

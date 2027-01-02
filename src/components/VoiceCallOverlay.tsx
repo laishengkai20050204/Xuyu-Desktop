@@ -224,7 +224,7 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
           if (ev.message) setErrorText(ev.message);
           break;
         case 'closed':
-          setErrorText(ev.reason ? `全双工连接已断开：${ev.reason}` : '全双工连接已断开，请挂断重拨。');
+          setErrorText(ev.reason ? `连接已断开：${ev.reason}` : '连接已断开，请挂断重拨。');
           setCallPhase('error');
           break;
       }
@@ -320,15 +320,15 @@ export const VoiceCallOverlay: React.FC<VoiceCallOverlayProps> = ({ onClose, onM
     if (muted && phase === 'listening') return '已静音';
     switch (phase) {
       case 'connecting':
-        return '正在连接麦克风…';
+        return '连接中…';
       case 'listening':
-        return userSpeaking ? '正在聆听你说的话…' : autoVAD ? '全双工聆听中 · 随时开口' : '聆听中 · 点中间发送';
+        return userSpeaking ? '聆听中…' : '聆听中';
       case 'thinking':
-        return statusNote ? `${statusNote} · 可随时补充` : '正在思考 · 可随时补充';
+        return statusNote || '思考中…';
       case 'speaking':
-        return '絮语正在说话 · 随时开口或轻点打断';
+        return '说话中';
       case 'error':
-        return '麦克风不可用';
+        return '通话中断';
     }
   }, [autoVAD, muted, phase, statusNote, userSpeaking]);
 
