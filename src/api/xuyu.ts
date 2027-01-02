@@ -386,6 +386,9 @@ export const xuyuAPI = {
       duration: number;
       volume: number;
       device?: string;
+      play_mode?: import('../types/xuyu').MediaPlayMode;
+      queue_index?: number;
+      queue?: Array<{ id: string; title: string; artist: string }>;
     },
   ): Promise<void> {
     try {

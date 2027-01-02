@@ -35,6 +35,8 @@ export interface VoicesResponse {
   voices: VoiceOption[];
 }
 
+export type MediaPlayMode = 'list_loop' | 'sequence' | 'single_loop' | 'shuffle';
+
 export interface MediaTrack {
   id: string;
   title: string;
@@ -48,10 +50,30 @@ export interface MediaTrack {
 
 export interface MediaCommand {
   seq: number;
-  action: 'play' | 'enqueue' | 'pause' | 'resume' | 'stop' | 'next' | 'prev' | 'volume' | 'seek' | string;
+  action:
+    | 'play'
+    | 'enqueue'
+    | 'set_playlist'
+    | 'enqueue_batch'
+    | 'set_mode'
+    | 'play_index'
+    | 'remove_track'
+    | 'clear_queue'
+    | 'pause'
+    | 'resume'
+    | 'stop'
+    | 'next'
+    | 'prev'
+    | 'volume'
+    | 'seek'
+    | string;
   track?: MediaTrack;
+  tracks?: MediaTrack[];
   volume?: number;
   position?: number;
+  play_mode?: MediaPlayMode | string;
+  index?: number;
+  query?: string;
 }
 
 export interface FileMeta {
